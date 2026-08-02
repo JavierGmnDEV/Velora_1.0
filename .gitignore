@@ -1,0 +1,42 @@
+# Xcode
+DerivedData/
+build/
+*.xcuserstate
+*.xccheckout
+*.xcscmblueprint
+xcuserdata/
+*.moved-aside
+*.hmap
+*.ipa
+*.dSYM.zip
+*.dSYM
+timeline.xctimeline
+playground.xcworkspace
+
+# macOS
+.DS_Store
+**/.DS_Store
+.AppleDouble
+.LSOverride
+
+# Secrets / env
+.env
+.env.*
+*.pem
+*.p12
+*.mobileprovision
+
+# Node / Expo leftovers
+node_modules/
+.expo/
+.rork/
+
+# SwiftPM
+.swiftpm/xcode/package.xcworkspace/contents.xcworkspacedata
+.swiftpm/config/registries.json
+.swiftpm/xcode/package.xcworkspace
+Package.resolved
+
+# Misc
+*.log
+.idea/

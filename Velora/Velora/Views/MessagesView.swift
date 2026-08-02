@@ -1,0 +1,59 @@
+//
+//  MessagesView.swift
+//  VELORA
+//
+//  Conversation inbox — matches that already have messages flowing.
+//
+
+import SwiftUI
+
+struct MessagesView: View {
+    @Environment(AppState.self) private var state
+    @State private var openMatchID: UUID?
+
+    private var conversations: [Match] {
+        state.matches
+            .filter { !$0.isEnded && !$0.messages.isEmpty }
+            .sorted { $0.lastActivity > $1.lastActivity }
+    }
+
+    var body: some View {
+        ZStack {
+            VeloraBackdrop()
+
+            if conversations.isEmpty {
+                EmptyStateView(
+                    symbol: "bubble.left.and.bubble.right",
+                    title: T("No messages yet", "Aún no hay mensajes"),
+                    message: T("When a match starts a conversation, it will appear here.",
+                               "Cuando un match inicie una conversación, aparecerá aquí.")
+                )
+            } else {
+                ScrollView {
+                    VStack(alignment: .leading, spacing: 12) {
+                        Text(T("Messages", "Mensajes"))
+                            .font(Velora.display(34))
+                            .foregroundStyle(Velora.textPrimary)
+                            .padding(.horizontal, 20)
+                            .padding(.top, 8)
+                            .padding(.bottom, 6)
+
+                        ForEach(conversations) { match in
+                            Button { openMatchID = match.id } label: {
+                                MatchRow(match: match)
+                            }
+                            .buttonStyle(PressableStyle())
+                            .padding(.horizontal, 20)
+                        }
+                    }
+                    .padding(.bottom, 28)
+                }
+            }
+        }
+        .navigationBarHidden(true)
+        .navigationDestination(item: $openMatchID) { matchID in
+            ChatView(matchID: matchID)
+        }
+        .onAppear { state.evaluateMatchLifecycles() }
+    }
+}

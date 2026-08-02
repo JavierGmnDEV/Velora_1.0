@@ -1,0 +1,643 @@
+//
+//  OnboardingView.swift
+//  VELORA
+//
+//  Profile creation. The feed stays locked until this is complete.
+//
+
+import SwiftUI
+
+struct OnboardingView: View {
+    @Environment(AppState.self) private var state
+
+    @State private var step: Int = 0
+    @State private var draft = Profile()
+    @State private var preferences = DiscoveryPreferences()
+    @State private var underageWarning: Bool = false
+    @State private var finishError: String?
+
+    private let totalSteps = 6
+
+    var body: some View {
+        @Bindable var languageStore = LanguageStore.shared
+
+        ZStack {
+            VeloraBackdrop()
+
+            VStack(spacing: 0) {
+                progressBar
+                    .padding(.horizontal, 24)
+                    .padding(.top, 14)
+
+                ScrollView {
+                    VStack(alignment: .leading, spacing: 24) {
+                        stepContent
+                    }
+                    .padding(24)
+                    .padding(.bottom, 30)
+                }
+                .scrollDismissesKeyboard(.interactively)
+
+                footer
+                    .padding(.horizontal, 24)
+                    .padding(.bottom, 10)
+            }
+        }
+        .preferredColorScheme(.dark)
+        .onAppear {
+            draft = state.profile
+            preferences = state.preferences
+            if let name = state.auth.session?.displayName, draft.displayName.isEmpty {
+                draft.displayName = name
+            }
+        }
+    }
+
+    // MARK: Chrome
+
+    private var progressBar: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            HStack {
+                SectionEyebrow(text: T("Step \(step + 1) of \(totalSteps)", "Paso \(step + 1) de \(totalSteps)"))
+                Spacer()
+                Text("VELORA")
+                    .font(Velora.display(14))
+                    .tracking(4)
+                    .foregroundStyle(Velora.gold.opacity(0.6))
+            }
+            GeometryReader { geometry in
+                ZStack(alignment: .leading) {
+                    Capsule().fill(Color.white.opacity(0.08))
+                    Capsule()
+                        .fill(Velora.goldSheen)
+                        .frame(width: geometry.size.width * CGFloat(step + 1) / CGFloat(totalSteps))
+                }
+            }
+            .frame(height: 3)
+            .animation(.spring(response: 0.45, dampingFraction: 0.85), value: step)
+        }
+    }
+
+    @ViewBuilder
+    private var stepContent: some View {
+        switch step {
+        case 0: basicsStep
+        case 1: identityStep
+        case 2: photosStep
+        case 3: interestsStep
+        case 4: preferencesStep
+        default: zodiacStep
+        }
+    }
+
+    private var footer: some View {
+        VStack(spacing: 10) {
+            if let finishError {
+                MessageBanner(text: finishError, tone: .error)
+            }
+
+            HStack(spacing: 14) {
+                if step > 0 {
+                    Button(T("Back", "Atrás")) {
+                        withAnimation(.spring(response: 0.35, dampingFraction: 0.85)) { step -= 1 }
+                    }
+                    .buttonStyle(QuietButtonStyle())
+                    .frame(width: 70)
+                }
+                Button(step == totalSteps - 1 ? T("Enter VELORA", "Entrar en VELORA") : T("Continue", "Continuar")) {
+                    advance()
+                }
+                .buttonStyle(GoldButtonStyle())
+                .disabled(!canAdvance)
+                .opacity(canAdvance ? 1 : 0.45)
+            }
+        }
+    }
+
+    private var canAdvance: Bool {
+        switch step {
+        case 0:
+            !draft.displayName.trimmingCharacters(in: .whitespaces).isEmpty && draft.isAdult
+        case 3:
+            draft.interests.count >= 3
+                && !draft.bio.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        default:
+            true
+        }
+    }
+
+    private func advance() {
+        finishError = nil
+        guard draft.isAdult else {
+            underageWarning = true
+            return
+        }
+        if step < totalSteps - 1 {
+            withAnimation(.spring(response: 0.35, dampingFraction: 0.85)) { step += 1 }
+            return
+        }
+
+        // Last step — commit and unlock the main app.
+        draft.zodiac.mode = preferences.zodiac.mode
+        // Ensure profile meets the completeness contract used elsewhere.
+        if draft.bio.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            finishError = T(
+                "Add a short bio in the interests step before entering VELORA.",
+                "Añade una bio breve en el paso de intereses antes de entrar en VELORA."
+            )
+            withAnimation(.spring(response: 0.35, dampingFraction: 0.85)) { step = 3 }
+            return
+        }
+        if draft.interests.count < 3 {
+            finishError = T(
+                "Pick at least three interests before entering VELORA.",
+                "Elige al menos tres intereses antes de entrar en VELORA."
+            )
+            withAnimation(.spring(response: 0.35, dampingFraction: 0.85)) { step = 3 }
+            return
+        }
+
+        state.profile = draft
+        state.preferences = preferences
+        state.hasCompletedOnboarding = true
+        state.rebuildDeck()
+    }
+
+    // MARK: Steps
+
+    private var basicsStep: some View {
+        VStack(alignment: .leading, spacing: 20) {
+            StepHeader(
+                title: T("Let's start with you", "Empecemos contigo"),
+                subtitle: T("This is how people will see you on VELORA.",
+                            "Así te verán las personas en VELORA.")
+            )
+
+            VeloraField(title: T("Display name", "Nombre visible"),
+                        text: Binding(get: { draft.displayName }, set: { draft.displayName = $0 }),
+                        symbol: "person")
+
+            VStack(alignment: .leading, spacing: 10) {
+                SectionEyebrow(text: T("Date of birth", "Fecha de nacimiento"))
+                DatePicker(
+                    "",
+                    selection: Binding(get: { draft.birthDate }, set: { draft.birthDate = $0 }),
+                    in: ...Date(),
+                    displayedComponents: .date
+                )
+                .datePickerStyle(.compact)
+                .labelsHidden()
+                .tint(Velora.gold)
+                .environment(\.locale, LanguageStore.shared.current.locale)
+
+                HStack(spacing: 10) {
+                    Text(T("Age", "Edad") + ": \(draft.age)")
+                        .font(Velora.label(14, .medium))
+                        .foregroundStyle(draft.isAdult ? Velora.textSecondary : Velora.ember)
+                    if draft.isAdult {
+                        ZodiacBadge(sign: draft.sign)
+                    }
+                }
+            }
+
+            if !draft.isAdult || underageWarning {
+                MessageBanner(
+                    text: T("VELORA is only for people aged 18 and over.",
+                            "VELORA es solo para personas mayores de 18 años."),
+                    tone: .error
+                )
+            }
+
+            Text(T("Your birth date is used for your age and to calculate your zodiac sign. Your exact date is never shown to other people.",
+                   "Tu fecha de nacimiento se usa para tu edad y para calcular tu signo. Nunca se muestra la fecha exacta a otras personas."))
+                .font(Velora.label(12, .regular))
+                .foregroundStyle(Velora.textMuted)
+        }
+    }
+
+    private var identityStep: some View {
+        VStack(alignment: .leading, spacing: 22) {
+            StepHeader(
+                title: T("Who you are, who you'd like to meet",
+                         "Quién eres y a quién quieres conocer"),
+                subtitle: T("These are mandatory filters. We never show you outside them.",
+                            "Son filtros obligatorios. Nunca te mostramos fuera de ellos.")
+            )
+
+            PillGroup(title: T("I am", "Soy")) {
+                ForEach(Gender.allCases) { gender in
+                    SelectablePill(title: gender.localizedName, isSelected: draft.gender == gender) {
+                        draft.gender = gender
+                    }
+                }
+            }
+
+            PillGroup(title: T("I'd like to meet", "Quiero conocer a")) {
+                ForEach(Gender.allCases) { gender in
+                    SelectablePill(
+                        title: gender.localizedName,
+                        isSelected: preferences.interestedIn.contains(gender)
+                    ) {
+                        if preferences.interestedIn.contains(gender) {
+                            if preferences.interestedIn.count > 1 { preferences.interestedIn.remove(gender) }
+                        } else {
+                            preferences.interestedIn.insert(gender)
+                        }
+                    }
+                }
+            }
+
+            PillGroup(title: T("I'm looking for", "Busco")) {
+                ForEach(RelationshipGoal.allCases) { goal in
+                    SelectablePill(title: goal.localizedName, isSelected: draft.goal == goal) {
+                        draft.goal = goal
+                        preferences.goal = goal
+                    }
+                }
+            }
+        }
+    }
+
+    private var photosStep: some View {
+        VStack(alignment: .leading, spacing: 20) {
+            StepHeader(
+                title: T("Your photos", "Tus fotos"),
+                subtitle: T("Add up to six. Verified photos get far more replies.",
+                            "Añade hasta seis. Las fotos verificadas reciben muchas más respuestas.")
+            )
+
+            LazyVGrid(columns: [GridItem(.adaptive(minimum: 100), spacing: 12)], spacing: 12) {
+                ForEach(0..<6, id: \.self) { index in
+                    PhotoSlot(index: index, profile: draft)
+                }
+            }
+
+            MessageBanner(
+                text: T("Photo picking needs a device build with photo library access. Connect PhotosPicker to this step when you run on your iPhone.",
+                        "La selección de fotos requiere una compilación en dispositivo con acceso a la fototeca. Conecta PhotosPicker en este paso cuando ejecutes en tu iPhone."),
+                tone: .info
+            )
+
+            VStack(alignment: .leading, spacing: 10) {
+                SectionEyebrow(text: T("Verification", "Verificación"))
+                Button {
+                    draft.verification = draft.verification == .unverified ? .pending : .unverified
+                } label: {
+                    HStack {
+                        Image(systemName: "checkmark.seal")
+                        Text(draft.verification == .unverified
+                             ? T("Request photo verification", "Solicitar verificación de foto")
+                             : draft.verification.localizedName)
+                        Spacer()
+                    }
+                }
+                .buttonStyle(GoldButtonStyle(filled: false))
+            }
+        }
+    }
+
+    private var interestsStep: some View {
+        VStack(alignment: .leading, spacing: 20) {
+            StepHeader(
+                title: T("What fills your week?", "¿Qué llena tu semana?"),
+                subtitle: T("Pick at least three. Shared interests carry the most weight in your match score.",
+                            "Elige al menos tres. Los intereses en común son lo que más pesa en tu compatibilidad.")
+            )
+
+            LazyVGrid(columns: [GridItem(.adaptive(minimum: 110), spacing: 10)], spacing: 10) {
+                ForEach(Interest.allCases) { interest in
+                    Button {
+                        if draft.interests.contains(interest) {
+                            draft.interests.remove(interest)
+                        } else if draft.interests.count < 8 {
+                            draft.interests.insert(interest)
+                        }
+                    } label: {
+                        Chip(text: interest.localizedName,
+                             icon: interest.symbolName,
+                             highlighted: draft.interests.contains(interest))
+                    }
+                    .buttonStyle(.plain)
+                }
+            }
+
+            VStack(alignment: .leading, spacing: 10) {
+                SectionEyebrow(text: T("About you", "Sobre ti"))
+                TextEditor(text: Binding(get: { draft.bio }, set: { draft.bio = String($0.prefix(300)) }))
+                    .scrollContentBackground(.hidden)
+                    .frame(height: 110)
+                    .padding(12)
+                    .font(Velora.label(15, .regular))
+                    .foregroundStyle(Velora.textPrimary)
+                    .background {
+                        RoundedRectangle(cornerRadius: 16, style: .continuous)
+                            .fill(Color.white.opacity(0.05))
+                            .overlay {
+                                RoundedRectangle(cornerRadius: 16, style: .continuous)
+                                    .strokeBorder(
+                                        draft.bio.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+                                            ? Velora.ember.opacity(0.45)
+                                            : Velora.hairline.opacity(0.4),
+                                        lineWidth: 1
+                                    )
+                            }
+                    }
+                Text(draft.bio.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+                     ? T("Required · \(draft.bio.count)/300", "Obligatorio · \(draft.bio.count)/300")
+                     : "\(draft.bio.count)/300")
+                    .font(Velora.label(11, .regular))
+                    .foregroundStyle(
+                        draft.bio.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+                            ? Velora.ember
+                            : Velora.textMuted
+                    )
+            }
+
+            VeloraField(title: T("Occupation (optional)", "Ocupación (opcional)"),
+                        text: Binding(get: { draft.occupation }, set: { draft.occupation = $0 }),
+                        symbol: "briefcase")
+
+            Toggle(isOn: Binding(get: { draft.showOccupation }, set: { draft.showOccupation = $0 })) {
+                Text(T("Show my occupation", "Mostrar mi ocupación"))
+                    .font(Velora.label(14, .regular))
+                    .foregroundStyle(Velora.textSecondary)
+            }
+            .tint(Velora.gold)
+        }
+    }
+
+    private var preferencesStep: some View {
+        VStack(alignment: .leading, spacing: 22) {
+            StepHeader(
+                title: T("Your non-negotiables", "Tus condiciones"),
+                subtitle: T("Nobody outside these limits will ever appear in your feed.",
+                            "Nadie fuera de estos límites aparecerá en tu feed.")
+            )
+            PreferenceControls(preferences: $preferences)
+        }
+    }
+
+    private var zodiacStep: some View {
+        VStack(alignment: .leading, spacing: 22) {
+            StepHeader(
+                title: T("Astrology, your way", "La astrología, a tu manera"),
+                subtitle: T("Completely optional — and it never overrides the filters you just set.",
+                            "Totalmente opcional, y nunca anula los filtros que acabas de configurar.")
+            )
+
+            VeloraCard {
+                HStack(spacing: 14) {
+                    Text(draft.sign.glyph)
+                        .font(.system(size: 34))
+                        .foregroundStyle(Velora.goldSoft)
+                    VStack(alignment: .leading, spacing: 4) {
+                        Text(draft.sign.localizedName)
+                            .font(Velora.display(20))
+                            .foregroundStyle(Velora.textPrimary)
+                        Text("\(draft.sign.element.localizedName) · \(draft.sign.dateRangeDescription)")
+                            .font(Velora.label(13, .regular))
+                            .foregroundStyle(Velora.textSecondary)
+                    }
+                    Spacer()
+                }
+            }
+
+            ZodiacPreferenceControls(
+                settings: Binding(get: { preferences.zodiac }, set: { preferences.zodiac = $0 }),
+                showOnProfile: Binding(get: { draft.zodiac.showSignOnProfile },
+                                       set: { draft.zodiac.showSignOnProfile = $0 })
+            )
+
+            Text(ZodiacCompatibility.disclaimer)
+                .font(Velora.label(12, .regular))
+                .foregroundStyle(Velora.textMuted)
+        }
+    }
+}
+
+// MARK: - Shared building blocks
+
+struct StepHeader: View {
+    let title: String
+    let subtitle: String
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            Text(title)
+                .font(Velora.display(30))
+                .foregroundStyle(Velora.textPrimary)
+                .fixedSize(horizontal: false, vertical: true)
+            Text(subtitle)
+                .font(Velora.label(14, .regular))
+                .foregroundStyle(Velora.textSecondary)
+                .fixedSize(horizontal: false, vertical: true)
+        }
+    }
+}
+
+struct PillGroup<Content: View>: View {
+    let title: String
+    @ViewBuilder var content: Content
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            SectionEyebrow(text: title)
+            LazyVGrid(columns: [GridItem(.adaptive(minimum: 140), spacing: 10)], spacing: 10) {
+                content
+            }
+        }
+    }
+}
+
+private struct PhotoSlot: View {
+    let index: Int
+    let profile: Profile
+
+    var body: some View {
+        ZStack {
+            if profile.photoNames.indices.contains(index) {
+                ProfilePhotoView(profile: profile, photoIndex: index, cornerRadius: 16)
+            } else {
+                RoundedRectangle(cornerRadius: 16, style: .continuous)
+                    .fill(Color.white.opacity(0.04))
+                    .overlay {
+                        RoundedRectangle(cornerRadius: 16, style: .continuous)
+                            .strokeBorder(Velora.hairline.opacity(0.5), style: StrokeStyle(lineWidth: 1, dash: [4, 4]))
+                    }
+                    .overlay {
+                        Image(systemName: "plus")
+                            .font(.system(size: 18, weight: .light))
+                            .foregroundStyle(Velora.textMuted)
+                    }
+            }
+        }
+        .aspectRatio(3.0 / 4.0, contentMode: .fit)
+    }
+}
+
+/// Mandatory-preference editor shared by onboarding and settings.
+struct PreferenceControls: View {
+    @Binding var preferences: DiscoveryPreferences
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 22) {
+            VStack(alignment: .leading, spacing: 10) {
+                HStack {
+                    SectionEyebrow(text: T("Age range", "Rango de edad"))
+                    Spacer()
+                    Text("\(preferences.minAge) – \(preferences.maxAge)")
+                        .font(Velora.display(16))
+                        .foregroundStyle(Velora.gold)
+                }
+                HStack(spacing: 12) {
+                    Slider(value: Binding(
+                        get: { Double(preferences.minAge) },
+                        set: { preferences.minAge = min(Int($0), preferences.maxAge - 1) }
+                    ), in: 18...79, step: 1)
+                    Slider(value: Binding(
+                        get: { Double(preferences.maxAge) },
+                        set: { preferences.maxAge = max(Int($0), preferences.minAge + 1) }
+                    ), in: 19...80, step: 1)
+                }
+                .tint(Velora.gold)
+            }
+
+            VStack(alignment: .leading, spacing: 10) {
+                HStack {
+                    SectionEyebrow(text: T("Maximum distance", "Distancia máxima"))
+                    Spacer()
+                    Text("\(preferences.maxDistanceKm) km")
+                        .font(Velora.display(16))
+                        .foregroundStyle(Velora.gold)
+                }
+                Slider(value: Binding(
+                    get: { Double(preferences.maxDistanceKm) },
+                    set: { preferences.maxDistanceKm = Int($0) }
+                ), in: 1...200, step: 1)
+                .tint(Velora.gold)
+            }
+
+            PillGroup(title: T("Sort profiles by", "Ordenar perfiles por")) {
+                ForEach(DiscoveryPreferences.SortMode.allCases) { mode in
+                    SelectablePill(title: mode.localizedName, isSelected: preferences.sortMode == mode) {
+                        preferences.sortMode = mode
+                    }
+                }
+            }
+
+            Text(T("Sorting changes the order only. It can never show someone outside your mandatory filters.",
+                   "El orden solo cambia la secuencia. Nunca mostrará a alguien fuera de tus filtros obligatorios."))
+                .font(Velora.label(12, .regular))
+                .foregroundStyle(Velora.textMuted)
+        }
+    }
+}
+
+/// Zodiac configuration shared by onboarding and settings.
+struct ZodiacPreferenceControls: View {
+    @Binding var settings: ZodiacSettings
+    @Binding var showOnProfile: Bool
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 18) {
+            Toggle(isOn: $showOnProfile) {
+                VStack(alignment: .leading, spacing: 3) {
+                    Text(T("Show my sign on my profile", "Mostrar mi signo en mi perfil"))
+                        .font(Velora.label(15, .medium))
+                        .foregroundStyle(Velora.textPrimary)
+                    Text(T("Others only see affinity with you if this is on.",
+                           "Los demás solo ven afinidad contigo si esto está activo."))
+                        .font(Velora.label(12, .regular))
+                        .foregroundStyle(Velora.textMuted)
+                }
+            }
+            .tint(Velora.gold)
+
+            VStack(alignment: .leading, spacing: 10) {
+                SectionEyebrow(text: T("How much should it matter?", "¿Cuánto debe importar?"))
+                ForEach(ZodiacPreferenceMode.allCases) { mode in
+                    Button {
+                        withAnimation(.spring(response: 0.3, dampingFraction: 0.8)) { settings.mode = mode }
+                    } label: {
+                        HStack(alignment: .top, spacing: 12) {
+                            Image(systemName: settings.mode == mode ? "largecircle.fill.circle" : "circle")
+                                .foregroundStyle(settings.mode == mode ? Velora.gold : Velora.textMuted)
+                            VStack(alignment: .leading, spacing: 3) {
+                                Text(mode.localizedName)
+                                    .font(Velora.label(15, .medium))
+                                    .foregroundStyle(Velora.textPrimary)
+                                Text(mode.localizedDetail)
+                                    .font(Velora.label(12, .regular))
+                                    .foregroundStyle(Velora.textMuted)
+                                    .fixedSize(horizontal: false, vertical: true)
+                            }
+                            Spacer(minLength: 0)
+                        }
+                        .padding(14)
+                        .background {
+                            RoundedRectangle(cornerRadius: 16, style: .continuous)
+                                .fill(Color.white.opacity(settings.mode == mode ? 0.07 : 0.03))
+                        }
+                    }
+                    .buttonStyle(.plain)
+                }
+            }
+
+            if settings.mode != .off {
+                VStack(alignment: .leading, spacing: 10) {
+                    SectionEyebrow(text: T("Preferred elements", "Elementos preferidos"))
+                    LazyVGrid(columns: [GridItem(.adaptive(minimum: 90), spacing: 8)], spacing: 8) {
+                        ForEach(ZodiacElement.allCases, id: \.self) { element in
+                            Button {
+                                toggle(element)
+                            } label: {
+                                Chip(text: element.localizedName,
+                                     icon: element.symbolName,
+                                     highlighted: settings.preferredElements.contains(element))
+                            }
+                            .buttonStyle(.plain)
+                        }
+                    }
+
+                    SectionEyebrow(text: T("Preferred signs", "Signos preferidos"))
+                    LazyVGrid(columns: [GridItem(.adaptive(minimum: 100), spacing: 8)], spacing: 8) {
+                        ForEach(ZodiacSign.allCases) { sign in
+                            Button {
+                                toggle(sign)
+                            } label: {
+                                Chip(text: "\(sign.glyph)  \(sign.localizedName)",
+                                     highlighted: settings.preferredSigns.contains(sign))
+                            }
+                            .buttonStyle(.plain)
+                        }
+                    }
+                }
+                .transition(.opacity)
+            }
+
+            if settings.mode == .strict {
+                MessageBanner(
+                    text: T("Strict mode hides everyone outside your selection — even highly compatible people.",
+                            "El modo estricto oculta a todos fuera de tu selección, incluso a personas muy compatibles."),
+                    tone: .info
+                )
+            }
+        }
+    }
+
+    private func toggle(_ element: ZodiacElement) {
+        if settings.preferredElements.contains(element) {
+            settings.preferredElements.remove(element)
+        } else {
+            settings.preferredElements.insert(element)
+        }
+    }
+
+    private func toggle(_ sign: ZodiacSign) {
+        if settings.preferredSigns.contains(sign) {
+            settings.preferredSigns.remove(sign)
+        } else {
+            settings.preferredSigns.insert(sign)
+        }
+    }
+}
