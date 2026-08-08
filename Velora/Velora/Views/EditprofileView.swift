@@ -80,10 +80,14 @@ struct EditProfileView: View {
                         }
 
                         PillGroup(title: T("Looking for", "Busco")) {
+                            Text(T("Choose up to 3", "Elige hasta 3"))
+                                .font(Velora.label(12, .regular))
+                                .foregroundStyle(Velora.textMuted)
+                                .frame(maxWidth: .infinity, alignment: .leading)
                             ForEach(RelationshipGoal.allCases) { goal in
                                 SelectablePill(title: goal.localizedName,
-                                               isSelected: draft.goal == goal) {
-                                    draft.goal = goal
+                                               isSelected: draft.goals.contains(goal)) {
+                                    draft.goals.toggleLookingFor(goal)
                                 }
                             }
                         }
@@ -123,6 +127,7 @@ struct EditProfileView: View {
                 ToolbarItem(placement: .confirmationAction) {
                     Button(T("Save", "Guardar")) {
                         state.profile = draft
+                        state.preferences.goals = draft.goals
                         state.rebuildDeck()
                         dismiss()
                     }

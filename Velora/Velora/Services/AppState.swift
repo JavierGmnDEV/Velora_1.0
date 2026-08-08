@@ -268,19 +268,62 @@ final class AppState {
             var match = matches[index]
             guard !match.isEnded else { continue }
 
-            // Only the side that owes a reply is subject to the rules.
-            guard match.iOweReply else {
-                if match.lifecycle != .active { match.lifecycle = .active; changed = true }
+            let silence = now.timeIntervalSince(match.lastActivity)
+
+            // I sent 5 opening messages and they stayed silent for a day →
+            // we nudge them (and note it locally so the sender can see it).
+            if !match.iOweReply,
+               match.unansweredFromMe >= Match.openingMessageLimit,
+               silence >= MatchWindow.silenceAfterOpeningLimit,
+               !match.openingReminderSent {
+                match.openingReminderSent = true
+                match.messages.append(Message(
+                    sender: .system,
+                    text: T(
+                        "We reminded \(match.profile.displayName) that you wrote 5 times. We asked if they want to continue this match.",
+                        "Recordamos a \(match.profile.displayName) que escribiste 5 veces. Le preguntamos si quiere continuar este match."
+                    ),
+                    sentAt: now
+                ))
+                matches[index] = match
+                changed = true
                 continue
             }
 
-            let silence = now.timeIntervalSince(match.lastActivity)
+            // Only the side that owes a reply sees the "continue?" decision.
+            guard match.iOweReply else {
+                if match.lifecycle != .active && match.lifecycle != .awaitingConfirmation {
+                    match.lifecycle = .active
+                    changed = true
+                    matches[index] = match
+                }
+                continue
+            }
+
+            let openingLimitHit = match.unansweredFromThem >= Match.openingMessageLimit
+            let silenceThreshold = openingLimitHit
+                ? MatchWindow.silenceAfterOpeningLimit
+                : MatchWindow.silenceBeforeConfirmation
 
             switch match.lifecycle {
             case .active:
-                if silence >= MatchWindow.silenceBeforeConfirmation {
+                if silence >= silenceThreshold {
                     match.lifecycle = .awaitingConfirmation
                     match.stageDeadline = now.addingTimeInterval(MatchWindow.confirmationDeadline)
+                    match.openingReminderSent = true
+                    match.messages.append(Message(
+                        sender: .system,
+                        text: openingLimitHit
+                            ? T(
+                                "\(match.profile.displayName) sent 5 messages with no reply for a day. Do you want to continue this match?",
+                                "\(match.profile.displayName) envió 5 mensajes sin respuesta en un día. ¿Quieres continuar este match?"
+                              )
+                            : T(
+                                "It's been a while since \(match.profile.displayName) wrote to you. Do you want to keep this match?",
+                                "Ha pasado un tiempo desde que \(match.profile.displayName) te escribió. ¿Quieres mantener este match?"
+                              ),
+                        sentAt: now
+                    ))
                     changed = true
                 }
             case .awaitingConfirmation:
@@ -456,8 +499,28 @@ private struct PersistedState: Codable {
     private static let key = "velora.state.v1"
 
     static func load() -> PersistedState? {
-        guard let data = UserDefaults.standard.data(forKey: key) else { return nil }
+        guard var data = UserDefaults.standard.data(forKey: key) else { return nil }
+        data = migrateLegacyGoalsJSON(data)
         return try? JSONDecoder().decode(PersistedState.self, from: data)
+    }
+
+    /// Migrates legacy single `goal` fields into `goals` arrays so older caches still load.
+    private static func migrateLegacyGoalsJSON(_ data: Data) -> Data {
+        guard var root = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else {
+            return data
+        }
+        migrateGoalField(in: &root, key: "profile")
+        migrateGoalField(in: &root, key: "preferences")
+        return (try? JSONSerialization.data(withJSONObject: root)) ?? data
+    }
+
+    private static func migrateGoalField(in root: inout [String: Any], key: String) {
+        guard var nested = root[key] as? [String: Any] else { return }
+        if nested["goals"] == nil, let legacy = nested["goal"] as? String {
+            nested["goals"] = [legacy]
+            nested.removeValue(forKey: "goal")
+            root[key] = nested
+        }
     }
 
     func save() {

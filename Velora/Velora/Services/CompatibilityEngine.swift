@@ -67,9 +67,9 @@ enum CompatibilityEngine {
         guard viewerPreferences.interestedIn.contains(candidate.gender) else { return .genderPreference }
         guard candidatePreferences.interestedIn.contains(viewer.gender) else { return .genderPreference }
 
-        // Relationship intent — both directions.
-        guard viewerPreferences.goal.isCompatible(with: candidate.goal),
-              candidate.goal.isCompatible(with: viewerPreferences.goal) else {
+        // Relationship intent — both directions; any compatible pair across sets is enough.
+        guard viewerPreferences.goals.isCompatible(with: candidate.goals),
+              candidate.goals.isCompatible(with: viewerPreferences.goals) else {
             return .relationshipGoal
         }
 
@@ -115,7 +115,7 @@ enum CompatibilityEngine {
         let (valueScore, lifestyleScore) = questionnaireAffinity(
             viewer.questionnaire, candidate.questionnaire
         )
-        let goalScore = goalAffinity(viewerPreferences.goal, candidate.goal)
+        let goalScore = goalAffinity(viewerPreferences.goals, candidate.goals)
 
         // Zodiac participates only when both sides allow it.
         let zodiacEnabled = viewerPreferences.zodiac.mode != .off
@@ -195,10 +195,16 @@ enum CompatibilityEngine {
         return (score([.values, .communication]), score([.lifestyle, .family, .social]))
     }
 
-    private static func goalAffinity(_ a: RelationshipGoal, _ b: RelationshipGoal) -> Int {
-        if a == b { return 96 }
-        if a.isCompatible(with: b) { return 78 }
-        return 40
+    private static func goalAffinity(_ a: Set<RelationshipGoal>, _ b: Set<RelationshipGoal>) -> Int {
+        guard !a.isEmpty, !b.isEmpty else { return 50 }
+        var best = 40
+        for mine in a {
+            for theirs in b {
+                if mine == theirs { best = max(best, 96) }
+                else if mine.isCompatible(with: theirs) { best = max(best, 78) }
+            }
+        }
+        return best
     }
 
     // MARK: Explanation

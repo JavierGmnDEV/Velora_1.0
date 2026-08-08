@@ -49,6 +49,37 @@ enum RelationshipGoal: String, Codable, CaseIterable, Identifiable, Sendable {
         return (serious.contains(self) && serious.contains(other))
             || (light.contains(self) && light.contains(other))
     }
+
+    static let maxLookingForSelections = 3
+
+    /// Human-readable list for profile cards ("Relación seria · Algo casual").
+    static func summary(of goals: Set<RelationshipGoal>) -> String {
+        goals
+            .sorted { $0.rawValue < $1.rawValue }
+            .map(\.localizedName)
+            .joined(separator: " · ")
+    }
+}
+
+extension Set where Element == RelationshipGoal {
+    /// Select/deselect a goal while enforcing 1…3 selections.
+    mutating func toggleLookingFor(_ goal: RelationshipGoal) {
+        if contains(goal) {
+            if count > 1 { remove(goal) }
+        } else if count < RelationshipGoal.maxLookingForSelections {
+            insert(goal)
+        }
+    }
+
+    /// True when any pair across the two sets is compatible.
+    func isCompatible(with other: Set<RelationshipGoal>) -> Bool {
+        for mine in self {
+            for theirs in other where mine.isCompatible(with: theirs) {
+                return true
+            }
+        }
+        return false
+    }
 }
 
 enum Interest: String, Codable, CaseIterable, Identifiable, Sendable {
@@ -176,8 +207,10 @@ struct DiscoveryPreferences: Codable, Equatable, Sendable {
     var interestedIn: Set<Gender> = [.woman, .man, .nonBinary]
     var minAge: Int = 24
     var maxAge: Int = 42
+    /// Always stored in kilometres; UI converts via `DistanceUnits`.
     var maxDistanceKm: Int = 50
-    var goal: RelationshipGoal = .longTerm
+    /// Up to three relationship intents the user is open to.
+    var goals: Set<RelationshipGoal> = [.longTerm]
 
     // Optional filters — used only for ranking.
     var preferredLanguages: Set<String> = []
@@ -217,7 +250,8 @@ struct Profile: Identifiable, Codable, Equatable, Sendable {
     var displayName: String = ""
     var birthDate: Date = Calendar.gregorianUTC.date(byAdding: .year, value: -28, to: Date()) ?? Date()
     var gender: Gender = .woman
-    var goal: RelationshipGoal = .longTerm
+    /// Up to three relationship intents shown on the profile.
+    var goals: Set<RelationshipGoal> = [.longTerm]
     var bio: String = ""
     var occupation: String = ""
     var showOccupation: Bool = true
@@ -247,11 +281,16 @@ struct Profile: Identifiable, Codable, Equatable, Sendable {
 
     /// Coarse distance string; never reveals an exact position.
     var distanceLabel: String {
-        if approximateDistanceKm <= 1 { return T("Less than 1 km away", "A menos de 1 km") }
-        let rounded = approximateDistanceKm < 10
+        if approximateDistanceKm <= 1 {
+            return DistanceUnits.usesMetric
+                ? T("Less than 1 km away", "A menos de 1 km")
+                : T("Less than 1 mi away", "A menos de 1 mi")
+        }
+        let roundedKm = approximateDistanceKm < 10
             ? approximateDistanceKm
             : Int((Double(approximateDistanceKm) / 5).rounded() * 5)
-        return T("\(rounded) km away", "A \(rounded) km")
+        let formatted = DistanceUnits.format(km: roundedKm)
+        return T("\(formatted) away", "A \(formatted)")
     }
 
     /// Everything the onboarding flow requires before the feed unlocks.
@@ -260,5 +299,7 @@ struct Profile: Identifiable, Codable, Equatable, Sendable {
             && interests.count >= 3
             && !bio.trimmingCharacters(in: .whitespaces).isEmpty
             && isAdult
+            && !photoNames.isEmpty
+            && verification.isVerified
     }
 }

@@ -120,7 +120,7 @@ struct MainTabView: View {
             VeloraBackdrop().opacity(0.85).ignoresSafeArea()
             VStack(spacing: 20) {
                 VeloraMark().frame(width: 120, height: 66)
-                Text(T("Your free month has ended", "Tu mes gratuito terminó"))
+                Text(T("Your free trial has ended", "Tu prueba gratuita terminó"))
                     .font(Velora.display(28))
                     .foregroundStyle(Velora.textPrimary)
                     .multilineTextAlignment(.center)

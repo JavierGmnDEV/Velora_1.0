@@ -355,9 +355,16 @@ struct FiltersSheet: View {
                             }
                         }
                         PillGroup(title: T("Looking for", "Busco")) {
+                            Text(T("Choose up to 3", "Elige hasta 3"))
+                                .font(Velora.label(12, .regular))
+                                .foregroundStyle(Velora.textMuted)
+                                .frame(maxWidth: .infinity, alignment: .leading)
                             ForEach(RelationshipGoal.allCases) { goal in
-                                SelectablePill(title: goal.localizedName, isSelected: draft.goal == goal) {
-                                    draft.goal = goal
+                                SelectablePill(
+                                    title: goal.localizedName,
+                                    isSelected: draft.goals.contains(goal)
+                                ) {
+                                    draft.goals.toggleLookingFor(goal)
                                 }
                             }
                         }

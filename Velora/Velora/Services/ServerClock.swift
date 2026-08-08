@@ -56,7 +56,10 @@ final class ServerClock {
 }
 
 enum MatchWindow {
-    /// Silence tolerated before we ask "do you want to continue?".
+    /// After someone uses all 5 opening messages with no reply, wait this long
+    /// before reminding the silent person and asking if they want to continue.
+    static let silenceAfterOpeningLimit: TimeInterval = 1 * 24 * 3600
+    /// General silence (fewer than 5 unanswered) before asking to continue.
     static let silenceBeforeConfirmation: TimeInterval = 2 * 24 * 3600
     /// Time allowed to answer that confirmation prompt.
     static let confirmationDeadline: TimeInterval = 24 * 3600

@@ -27,7 +27,7 @@ private func makeProfile(
         from: DateComponents(year: birth.0, month: birth.1, day: birth.2)
     ) ?? Date()
     profile.gender = gender
-    profile.goal = goal
+    profile.goals = [goal]
     profile.approximateDistanceKm = distance
     profile.interests = interests
     profile.bio = "A perfectly reasonable bio."
@@ -47,7 +47,7 @@ private func makePreferences(
     preferences.minAge = minAge
     preferences.maxAge = maxAge
     preferences.maxDistanceKm = distance
-    preferences.goal = goal
+    preferences.goals = [goal]
     return preferences
 }
 

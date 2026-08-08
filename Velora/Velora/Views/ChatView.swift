@@ -172,8 +172,11 @@ struct ChatView: View {
                 Text(match.lifecycle == .finalNotice
                      ? T("This match will be removed shortly unless you reply.",
                          "Este match se eliminará en breve si no respondes.")
-                     : T("\(match.profile.displayName) wrote to you two days ago. Do you want to keep this match? If you do, you get 7 more days to reply.",
-                         "\(match.profile.displayName) te escribió hace dos días. ¿Quieres mantener este match? Si aceptas, tienes 7 días más para responder."))
+                     : match.unansweredFromThem >= Match.openingMessageLimit
+                        ? T("\(match.profile.displayName) sent 5 messages and you haven't replied in a day. Do you want to keep this match? If you do, you get 7 more days to reply.",
+                            "\(match.profile.displayName) envió 5 mensajes y no has respondido en un día. ¿Quieres mantener este match? Si aceptas, tienes 7 días más para responder.")
+                        : T("\(match.profile.displayName) wrote to you a while ago. Do you want to keep this match? If you do, you get 7 more days to reply.",
+                            "\(match.profile.displayName) te escribió hace un tiempo. ¿Quieres mantener este match? Si aceptas, tienes 7 días más para responder."))
                     .font(Velora.label(13, .regular))
                     .foregroundStyle(Velora.textSecondary)
                     .fixedSize(horizontal: false, vertical: true)

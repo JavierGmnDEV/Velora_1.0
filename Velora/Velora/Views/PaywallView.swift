@@ -2,7 +2,7 @@
 //  PaywallView.swift
 //  VELORA
 //
-//  30-day trial, then a one-time purchase. Explicitly not a subscription.
+//  15-day trial, then a one-time purchase. Explicitly not a subscription.
 //
 
 import SwiftUI
@@ -116,7 +116,7 @@ struct PaywallView: View {
     private var headline: String {
         switch purchases.accessState {
         case .lifetime: T("You own VELORA", "VELORA es tuya")
-        case .trialExpired: T("Your free month has ended", "Tu mes gratuito terminó")
+        case .trialExpired: T("Your free trial has ended", "Tu prueba gratuita terminó")
         case .trial: T("Keep VELORA forever", "Conserva VELORA para siempre")
         }
     }

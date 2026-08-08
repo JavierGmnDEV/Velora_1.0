@@ -66,6 +66,8 @@ struct Match: Identifiable, Codable, Equatable, Sendable {
     /// Deadline the backend owns for the current lifecycle stage.
     var stageDeadline: Date?
     var compatibility: CompatibilityResult?
+    /// True once we've notified the silent person after 5 unanswered opening messages.
+    var openingReminderSent: Bool = false
 
     // MARK: Opening-message rule (max 5 unanswered messages per side)
 
@@ -81,6 +83,19 @@ struct Match: Identifiable, Codable, Equatable, Sendable {
             switch message.sender {
             case .me: count += 1
             case .them: return count
+            case .system: continue
+            }
+        }
+        return count
+    }
+
+    /// Number of consecutive messages they sent that I have not answered.
+    var unansweredFromThem: Int {
+        var count = 0
+        for message in messages.reversed() {
+            switch message.sender {
+            case .them: count += 1
+            case .me: return count
             case .system: continue
             }
         }

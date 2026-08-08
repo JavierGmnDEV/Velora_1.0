@@ -43,6 +43,7 @@ final class SafetyLog {
     nonisolated enum Event: String, Codable, Sendable {
         case signIn, signOut, accountDeleted, profilePaused
         case userBlocked, userReported, messageRejected, repeatedLoginFailure, matchExpired
+        case photoVerified
     }
 
     struct Entry: Identifiable, Codable, Sendable {

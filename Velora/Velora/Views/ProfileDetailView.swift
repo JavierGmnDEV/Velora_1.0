@@ -191,7 +191,7 @@ struct ProfileDetailView: View {
         VeloraCard {
             VStack(alignment: .leading, spacing: 12) {
                 SectionEyebrow(text: T("Details", "Detalles"))
-                DetailRow(label: T("Looking for", "Busca"), value: profile.goal.localizedName)
+                DetailRow(label: T("Looking for", "Busca"), value: RelationshipGoal.summary(of: profile.goals))
                 if profile.showOccupation, !profile.occupation.isEmpty {
                     DetailRow(label: T("Occupation", "Ocupación"), value: profile.occupation)
                 }

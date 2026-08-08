@@ -2,7 +2,7 @@
 //  PurchaseService.swift
 //  VELORA
 //
-//  Access model: 30-day free trial, then a ONE-TIME non-consumable purchase
+//  Access model: 15-day free trial, then a ONE-TIME non-consumable purchase
 //  ($9.99 by default) that unlocks VELORA for life. This is not a subscription.
 //
 //  The price and the trial length are configuration, not hard-coded logic:
@@ -20,7 +20,7 @@ import Foundation
 import StoreKit
 
 nonisolated struct AccessConfiguration: Codable, Sendable {
-    var trialDays: Int = 30
+    var trialDays: Int = 15
     var lifetimeProductID: String = "com.velora.app.lifetime"
     /// Shown while StoreKit products are unavailable (e.g. before ASC setup).
     var fallbackPriceLabel: String = "$9.99"

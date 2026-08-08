@@ -15,6 +15,7 @@ struct OnboardingView: View {
     @State private var preferences = DiscoveryPreferences()
     @State private var underageWarning: Bool = false
     @State private var finishError: String?
+    @State private var showPhotoVerification = false
 
     private let totalSteps = 6
 
@@ -49,6 +50,20 @@ struct OnboardingView: View {
             preferences = state.preferences
             if let name = state.auth.session?.displayName, draft.displayName.isEmpty {
                 draft.displayName = name
+            }
+        }
+        .sheet(isPresented: $showPhotoVerification) {
+            if let main = draft.photoNames.first,
+               let image = ProfilePhotoStore.load(main) {
+                PhotoVerificationSheet(
+                    profileImage: image,
+                    onVerified: {
+                        draft.verification = .photoVerified
+                        showPhotoVerification = false
+                        SafetyLog.shared.record(.photoVerified, detail: "selfie-match")
+                    },
+                    onCancel: { showPhotoVerification = false }
+                )
             }
         }
     }
@@ -118,6 +133,8 @@ struct OnboardingView: View {
         switch step {
         case 0:
             !draft.displayName.trimmingCharacters(in: .whitespaces).isEmpty && draft.isAdult
+        case 2:
+            !draft.photoNames.isEmpty && draft.verification.isVerified
         case 3:
             draft.interests.count >= 3
                 && !draft.bio.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
@@ -154,6 +171,14 @@ struct OnboardingView: View {
                 "Elige al menos tres intereses antes de entrar en VELORA."
             )
             withAnimation(.spring(response: 0.35, dampingFraction: 0.85)) { step = 3 }
+            return
+        }
+        if draft.photoNames.isEmpty || !draft.verification.isVerified {
+            finishError = T(
+                "Add a face photo and complete selfie verification before entering VELORA.",
+                "Añade una foto de tu cara y completa la verificación con selfie antes de entrar en VELORA."
+            )
+            withAnimation(.spring(response: 0.35, dampingFraction: 0.85)) { step = 2 }
             return
         }
 
@@ -248,10 +273,17 @@ struct OnboardingView: View {
             }
 
             PillGroup(title: T("I'm looking for", "Busco")) {
+                Text(T("Choose up to 3", "Elige hasta 3"))
+                    .font(Velora.label(12, .regular))
+                    .foregroundStyle(Velora.textMuted)
+                    .frame(maxWidth: .infinity, alignment: .leading)
                 ForEach(RelationshipGoal.allCases) { goal in
-                    SelectablePill(title: goal.localizedName, isSelected: draft.goal == goal) {
-                        draft.goal = goal
-                        preferences.goal = goal
+                    SelectablePill(
+                        title: goal.localizedName,
+                        isSelected: draft.goals.contains(goal)
+                    ) {
+                        draft.goals.toggleLookingFor(goal)
+                        preferences.goals = draft.goals
                     }
                 }
             }
@@ -262,37 +294,67 @@ struct OnboardingView: View {
         VStack(alignment: .leading, spacing: 20) {
             StepHeader(
                 title: T("Your photos", "Tus fotos"),
-                subtitle: T("Add up to six. Verified photos get far more replies.",
-                            "Añade hasta seis. Las fotos verificadas reciben muchas más respuestas.")
+                subtitle: T("Add a clear photo of your face, then verify with a live selfie so others know it's really you.",
+                            "Añade una foto clara de tu cara y verifícala con un selfie en vivo para demostrar que eres tú.")
             )
 
             LazyVGrid(columns: [GridItem(.adaptive(minimum: 100), spacing: 12)], spacing: 12) {
                 ForEach(0..<6, id: \.self) { index in
-                    PhotoSlot(index: index, profile: draft)
+                    ProfilePhotoSlot(
+                        index: index,
+                        photoNames: Binding(
+                            get: { draft.photoNames },
+                            set: { draft.photoNames = $0 }
+                        ),
+                        onChanged: {
+                            // Changing photos invalidates a previous verification.
+                            if draft.verification.isVerified {
+                                draft.verification = .unverified
+                            }
+                        }
+                    )
                 }
             }
 
-            MessageBanner(
-                text: T("Photo picking needs a device build with photo library access. Connect PhotosPicker to this step when you run on your iPhone.",
-                        "La selección de fotos requiere una compilación en dispositivo con acceso a la fototeca. Conecta PhotosPicker en este paso cuando ejecutes en tu iPhone."),
-                tone: .info
-            )
-
-            VStack(alignment: .leading, spacing: 10) {
-                SectionEyebrow(text: T("Verification", "Verificación"))
-                Button {
-                    draft.verification = draft.verification == .unverified ? .pending : .unverified
-                } label: {
-                    HStack {
-                        Image(systemName: "checkmark.seal")
-                        Text(draft.verification == .unverified
-                             ? T("Request photo verification", "Solicitar verificación de foto")
-                             : draft.verification.localizedName)
-                        Spacer()
-                    }
-                }
-                .buttonStyle(GoldButtonStyle(filled: false))
+            if draft.photoNames.isEmpty {
+                MessageBanner(
+                    text: T("Your main photo is required and must clearly show your face.",
+                            "Tu foto principal es obligatoria y debe mostrar claramente tu rostro."),
+                    tone: .info
+                )
+            } else if !draft.verification.isVerified {
+                MessageBanner(
+                    text: T("Next: take a selfie so we can confirm the photo is really you — this helps prevent catfishing.",
+                            "Siguiente: tómate un selfie para confirmar que la foto eres tú. Así evitamos el catfishing."),
+                    tone: .info
+                )
+            } else {
+                MessageBanner(
+                    text: T("Photo verified. You're good to continue.",
+                            "Foto verificada. Ya puedes continuar."),
+                    tone: .success
+                )
             }
+
+            Button {
+                showPhotoVerification = true
+            } label: {
+                HStack {
+                    Image(systemName: draft.verification.isVerified ? "checkmark.seal.fill" : "camera.viewfinder")
+                    Text(draft.verification.isVerified
+                         ? T("Verified — tap to re-check", "Verificado — tocar para repetir")
+                         : T("Verify with a live selfie", "Verificar con un selfie en vivo"))
+                    Spacer()
+                }
+            }
+            .buttonStyle(GoldButtonStyle(filled: !draft.verification.isVerified))
+            .disabled(draft.photoNames.isEmpty)
+            .opacity(draft.photoNames.isEmpty ? 0.45 : 1)
+
+            Text(T("We only use the selfie to compare faces on your device. It is not shown on your profile.",
+                   "Solo usamos el selfie para comparar rostros en tu dispositivo. No se muestra en tu perfil."))
+                .font(Velora.label(12, .regular))
+                .foregroundStyle(Velora.textMuted)
         }
     }
 
@@ -449,32 +511,6 @@ struct PillGroup<Content: View>: View {
     }
 }
 
-private struct PhotoSlot: View {
-    let index: Int
-    let profile: Profile
-
-    var body: some View {
-        ZStack {
-            if profile.photoNames.indices.contains(index) {
-                ProfilePhotoView(profile: profile, photoIndex: index, cornerRadius: 16)
-            } else {
-                RoundedRectangle(cornerRadius: 16, style: .continuous)
-                    .fill(Color.white.opacity(0.04))
-                    .overlay {
-                        RoundedRectangle(cornerRadius: 16, style: .continuous)
-                            .strokeBorder(Velora.hairline.opacity(0.5), style: StrokeStyle(lineWidth: 1, dash: [4, 4]))
-                    }
-                    .overlay {
-                        Image(systemName: "plus")
-                            .font(.system(size: 18, weight: .light))
-                            .foregroundStyle(Velora.textMuted)
-                    }
-            }
-        }
-        .aspectRatio(3.0 / 4.0, contentMode: .fit)
-    }
-}
-
 /// Mandatory-preference editor shared by onboarding and settings.
 struct PreferenceControls: View {
     @Binding var preferences: DiscoveryPreferences
@@ -506,15 +542,22 @@ struct PreferenceControls: View {
                 HStack {
                     SectionEyebrow(text: T("Maximum distance", "Distancia máxima"))
                     Spacer()
-                    Text("\(preferences.maxDistanceKm) km")
+                    Text(DistanceUnits.format(km: preferences.maxDistanceKm))
                         .font(Velora.display(16))
                         .foregroundStyle(Velora.gold)
                 }
                 Slider(value: Binding(
-                    get: { Double(preferences.maxDistanceKm) },
-                    set: { preferences.maxDistanceKm = Int($0) }
-                ), in: 1...200, step: 1)
+                    get: { DistanceUnits.sliderValue(fromKilometers: preferences.maxDistanceKm) },
+                    set: { preferences.maxDistanceKm = DistanceUnits.kilometers(fromSlider: $0) }
+                ), in: DistanceUnits.sliderRange, step: 1)
                 .tint(Velora.gold)
+                Text(
+                    DistanceUnits.usesMetric
+                        ? T("Shown in kilometres for your region.", "Se muestra en kilómetros según tu región.")
+                        : T("Shown in miles for your region.", "Se muestra en millas según tu región.")
+                )
+                    .font(Velora.label(11, .regular))
+                    .foregroundStyle(Velora.textMuted)
             }
 
             PillGroup(title: T("Sort profiles by", "Ordenar perfiles por")) {

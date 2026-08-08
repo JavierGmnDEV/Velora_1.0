@@ -7,25 +7,25 @@
 //
 
 import SwiftUI
+import UIKit
 
 struct ProfilePhotoView: View {
     let profile: Profile
     var photoIndex: Int = 0
     var cornerRadius: CGFloat = 28
 
-    private var imageName: String? {
+    private var resolvedImage: UIImage? {
         guard profile.photoNames.indices.contains(photoIndex) else { return nil }
-        let name = profile.photoNames[photoIndex]
-        return UIImage(named: name) != nil ? name : nil
+        return ProfilePhotoStore.load(profile.photoNames[photoIndex])
     }
 
     var body: some View {
-        // A Color anchors the layout; the .fill image lives in an overlay so it
+        // A Color anchors the layout; the image lives in an overlay so it
         // can never widen the frame it sits in.
         Color(Velora.surfaceRaised)
             .overlay {
-                if let imageName {
-                    Image(imageName)
+                if let resolvedImage {
+                    Image(uiImage: resolvedImage)
                         .resizable()
                         .aspectRatio(contentMode: .fill)
                         .allowsHitTesting(false)

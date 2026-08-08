@@ -52,14 +52,14 @@ struct SampleDirectory: DirectoryService {
         interestedIn: Set<Gender>,
         minAge: Int,
         maxAge: Int,
-        goal: RelationshipGoal,
+        goals: Set<RelationshipGoal>,
         distance: Int = 120
     ) -> DiscoveryPreferences {
         var preferences = DiscoveryPreferences()
         preferences.interestedIn = interestedIn
         preferences.minAge = minAge
         preferences.maxAge = maxAge
-        preferences.goal = goal
+        preferences.goals = goals
         preferences.maxDistanceKm = distance
         return preferences
     }
@@ -71,7 +71,7 @@ struct SampleDirectory: DirectoryService {
                 p.displayName = "Sofía"
                 p.birthDate = date(1996, 7, 14) // Cancer
                 p.gender = .woman
-                p.goal = .longTerm
+                p.goals = [.longTerm]
                 p.bio = T("Architect by day, terrible guitarist by night. I judge cities by their bakeries.",
                           "Arquitecta de día, guitarrista terrible de noche. Juzgo las ciudades por sus panaderías.")
                 p.occupation = T("Architect", "Arquitecta")
@@ -89,7 +89,7 @@ struct SampleDirectory: DirectoryService {
                 ])
                 return p
             }(),
-            preferences: openPreferences(interestedIn: [.man, .woman, .nonBinary], minAge: 26, maxAge: 44, goal: .longTerm)
+            preferences: openPreferences(interestedIn: [.man, .woman, .nonBinary], minAge: 26, maxAge: 44, goals: [.longTerm])
         ),
         DirectoryCandidate(
             profile: {
@@ -97,7 +97,7 @@ struct SampleDirectory: DirectoryService {
                 p.displayName = "Mateo"
                 p.birthDate = date(1993, 11, 8) // Scorpio
                 p.gender = .man
-                p.goal = .longTermOpenToShort
+                p.goals = [.longTermOpenToShort]
                 p.bio = T("Sound engineer. I'll take you to the small venue before the band gets famous.",
                           "Ingeniero de sonido. Te llevo a la sala pequeña antes de que la banda sea famosa.")
                 p.occupation = T("Sound engineer", "Ingeniero de sonido")
@@ -115,7 +115,7 @@ struct SampleDirectory: DirectoryService {
                 ])
                 return p
             }(),
-            preferences: openPreferences(interestedIn: [.woman, .nonBinary], minAge: 25, maxAge: 40, goal: .longTermOpenToShort)
+            preferences: openPreferences(interestedIn: [.woman, .nonBinary], minAge: 25, maxAge: 40, goals: [.longTermOpenToShort])
         ),
         DirectoryCandidate(
             profile: {
@@ -123,7 +123,7 @@ struct SampleDirectory: DirectoryService {
                 p.displayName = "Lucía"
                 p.birthDate = date(1994, 3, 30) // Aries
                 p.gender = .woman
-                p.goal = .longTerm
+                p.goals = [.longTerm]
                 p.bio = T("Emergency doctor, marathon runner, extremely competitive about board games.",
                           "Médica de urgencias, maratoniana y muy competitiva con los juegos de mesa.")
                 p.occupation = T("Doctor", "Médica")
@@ -141,7 +141,7 @@ struct SampleDirectory: DirectoryService {
                 ])
                 return p
             }(),
-            preferences: openPreferences(interestedIn: [.man, .woman], minAge: 28, maxAge: 45, goal: .longTerm, distance: 40)
+            preferences: openPreferences(interestedIn: [.man, .woman], minAge: 28, maxAge: 45, goals: [.longTerm], distance: 40)
         ),
         DirectoryCandidate(
             profile: {
@@ -149,7 +149,7 @@ struct SampleDirectory: DirectoryService {
                 p.displayName = "Daniel"
                 p.birthDate = date(1997, 9, 2) // Virgo
                 p.gender = .man
-                p.goal = .longTerm
+                p.goals = [.longTerm]
                 p.bio = T("Bookshop owner. Ask me for a recommendation and clear your weekend.",
                           "Dueño de una librería. Pídeme una recomendación y despeja el fin de semana.")
                 p.occupation = T("Bookseller", "Librero")
@@ -167,7 +167,7 @@ struct SampleDirectory: DirectoryService {
                 ])
                 return p
             }(),
-            preferences: openPreferences(interestedIn: [.woman, .nonBinary, .other], minAge: 24, maxAge: 40, goal: .longTerm)
+            preferences: openPreferences(interestedIn: [.woman, .nonBinary, .other], minAge: 24, maxAge: 40, goals: [.longTerm])
         ),
         DirectoryCandidate(
             profile: {
@@ -175,7 +175,7 @@ struct SampleDirectory: DirectoryService {
                 p.displayName = "Noa"
                 p.birthDate = date(1995, 1, 28) // Aquarius
                 p.gender = .nonBinary
-                p.goal = .longTermOpenToShort
+                p.goals = [.longTermOpenToShort]
                 p.bio = T("Product designer. Weekend potter, weekday minimalist. Dogs > small talk.",
                           "Diseñadora de producto. Ceramista los fines de semana. Perros > charla trivial.")
                 p.occupation = T("Product designer", "Diseñadora de producto")
@@ -193,7 +193,7 @@ struct SampleDirectory: DirectoryService {
                 ])
                 return p
             }(),
-            preferences: openPreferences(interestedIn: [.woman, .nonBinary, .man, .other], minAge: 24, maxAge: 42, goal: .longTermOpenToShort)
+            preferences: openPreferences(interestedIn: [.woman, .nonBinary, .man, .other], minAge: 24, maxAge: 42, goals: [.longTermOpenToShort])
         ),
         DirectoryCandidate(
             profile: {
@@ -201,7 +201,7 @@ struct SampleDirectory: DirectoryService {
                 p.displayName = "Carmen"
                 p.birthDate = date(1979, 5, 19) // Taurus
                 p.gender = .woman
-                p.goal = .longTerm
+                p.goals = [.longTerm]
                 p.bio = T("Restarted at fifty-something and never felt better. Looking for calm company and long dinners.",
                           "Volví a empezar pasados los cuarenta y nunca me sentí mejor. Busco compañía tranquila y cenas largas.")
                 p.occupation = T("Notary", "Notaria")
@@ -219,7 +219,7 @@ struct SampleDirectory: DirectoryService {
                 ])
                 return p
             }(),
-            preferences: openPreferences(interestedIn: [.man, .woman], minAge: 40, maxAge: 62, goal: .longTerm, distance: 60)
+            preferences: openPreferences(interestedIn: [.man, .woman], minAge: 40, maxAge: 62, goals: [.longTerm], distance: 60)
         )
     ]
 }
