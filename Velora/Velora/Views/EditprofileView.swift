@@ -58,6 +58,39 @@ struct EditProfileView: View {
                         }
                         .tint(Velora.gold)
 
+                        VStack(alignment: .leading, spacing: 10) {
+                            HStack {
+                                SectionEyebrow(text: T("Height", "Altura"))
+                                Spacer()
+                                Text("\(draft.heightCm) cm")
+                                    .font(Velora.display(16))
+                                    .foregroundStyle(Velora.gold)
+                            }
+                            Slider(
+                                value: Binding(
+                                    get: { Double(draft.heightCm) },
+                                    set: { draft.heightCm = Int($0.rounded()) }
+                                ),
+                                in: 120...250,
+                                step: 1
+                            )
+                            .tint(Velora.gold)
+                        }
+
+                        VStack(alignment: .leading, spacing: 10) {
+                            SectionEyebrow(text: T("Religion", "Religión"))
+                            LazyVGrid(columns: [GridItem(.adaptive(minimum: 120), spacing: 8)], spacing: 8) {
+                                ForEach(ProfileReligion.allCases) { religion in
+                                    SelectablePill(
+                                        title: religion.localizedName,
+                                        isSelected: draft.religion == religion
+                                    ) {
+                                        draft.religion = religion
+                                    }
+                                }
+                            }
+                        }
+
                         VeloraField(title: T("City", "Ciudad"),
                                     text: $draft.cityLabel, symbol: "mappin.and.ellipse")
 

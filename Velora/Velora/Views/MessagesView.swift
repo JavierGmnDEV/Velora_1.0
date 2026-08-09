@@ -14,7 +14,7 @@ struct MessagesView: View {
 
     private var conversations: [Match] {
         state.matches
-            .filter { !$0.isEnded && !$0.messages.isEmpty }
+            .filter(\.appearsInInbox)
             .sorted { $0.lastActivity > $1.lastActivity }
     }
 
@@ -77,7 +77,10 @@ struct MessagesView: View {
                 openMatchID = match.id
             }
         }
-        .onAppear { state.evaluateMatchLifecycles() }
+        .onAppear {
+            state.evaluateMatchLifecycles()
+            Task { await state.refreshInboxFromBackend() }
+        }
         .task {
             if !state.isUsingDemoData {
                 await state.refreshMatchesFromBackend()

@@ -14,6 +14,18 @@ nonisolated enum ReportReason: String, CaseIterable, Identifiable, Codable, Send
 
     var id: String { rawValue }
 
+    /// Backend CHECK reason_code values (DATA_MODEL / V006).
+    var apiReasonCode: String {
+        switch self {
+        case .fakeProfile: return "fake_profile"
+        case .harassment: return "harassment"
+        case .inappropriatePhotos: return "inappropriate_content"
+        case .spamOrScam, .offPlatformSelling: return "spam"
+        case .underage: return "underage"
+        case .other: return "other"
+        }
+    }
+
     var localizedName: String {
         switch self {
         case .fakeProfile: T("Fake profile", "Perfil falso")

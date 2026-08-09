@@ -63,6 +63,7 @@ struct WelcomeView: View {
                     .opacity(revealed ? 1 : 0)
 
                 VStack(spacing: 12) {
+                    #if DEBUG
                     Button(T("Create account", "Crear cuenta")) {
                         authMode = .signUp
                         showAuth = true
@@ -78,6 +79,15 @@ struct WelcomeView: View {
                     .buttonStyle(GoldButtonStyle(filled: false))
                     .disabled(!acceptedLegal)
                     .opacity(acceptedLegal ? 1 : 0.45)
+                    #else
+                    Button(T("Continue with Apple", "Continuar con Apple")) {
+                        authMode = .signIn
+                        showAuth = true
+                    }
+                    .buttonStyle(GoldButtonStyle())
+                    .disabled(!acceptedLegal)
+                    .opacity(acceptedLegal ? 1 : 0.45)
+                    #endif
                 }
                 .padding(.top, 20)
                 .opacity(revealed ? 1 : 0)

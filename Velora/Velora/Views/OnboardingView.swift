@@ -17,8 +17,10 @@ struct OnboardingView: View {
     @State private var finishError: String?
     @State private var showPhotoVerification = false
     @State private var isFinishing = false
+    @State private var isLocating = false
+    @State private var locationError: String?
 
-    private let totalSteps = 6
+    private let totalSteps = 7
 
     var body: some View {
         @Bindable var languageStore = LanguageStore.shared
@@ -103,6 +105,7 @@ struct OnboardingView: View {
         case 2: photosStep
         case 3: interestsStep
         case 4: preferencesStep
+        case 5: locationStep
         default: zodiacStep
         }
     }
@@ -448,6 +451,41 @@ struct OnboardingView: View {
                     .foregroundStyle(Velora.textSecondary)
             }
             .tint(Velora.gold)
+
+            VStack(alignment: .leading, spacing: 10) {
+                HStack {
+                    SectionEyebrow(text: T("Height", "Altura"))
+                    Spacer()
+                    Text("\(draft.heightCm) cm")
+                        .font(Velora.display(16))
+                        .foregroundStyle(Velora.gold)
+                }
+                Slider(
+                    value: Binding(
+                        get: { Double(draft.heightCm) },
+                        set: { draft.heightCm = Int($0.rounded()) }
+                    ),
+                    in: 120...250,
+                    step: 1
+                )
+                .tint(Velora.gold)
+            }
+
+            VStack(alignment: .leading, spacing: 10) {
+                SectionEyebrow(text: T("Religion", "Religión"))
+                ScrollView(.horizontal, showsIndicators: false) {
+                    HStack(spacing: 8) {
+                        ForEach(ProfileReligion.allCases) { religion in
+                            SelectablePill(
+                                title: religion.localizedName,
+                                isSelected: draft.religion == religion
+                            ) {
+                                draft.religion = religion
+                            }
+                        }
+                    }
+                }
+            }
         }
     }
 
@@ -459,6 +497,53 @@ struct OnboardingView: View {
                             "Nadie fuera de estos límites aparecerá en tu feed.")
             )
             PreferenceControls(preferences: $preferences)
+        }
+    }
+
+    private var locationStep: some View {
+        VStack(alignment: .leading, spacing: 22) {
+            StepHeader(
+                title: T("Where are you?", "¿Dónde estás?"),
+                subtitle: T("We use approximate location to show people near you. Your exact coordinates are never shown to anyone.",
+                            "Usamos una ubicación aproximada para mostrar gente cerca. Tus coordenadas exactas nunca se muestran a nadie.")
+            )
+
+            VeloraField(
+                title: T("City", "Ciudad"),
+                text: Binding(get: { draft.cityLabel }, set: { draft.cityLabel = $0 }),
+                symbol: "mappin.and.ellipse"
+            )
+
+            Button {
+                Task { await requestLocationForDraft() }
+            } label: {
+                HStack {
+                    if isLocating {
+                        ProgressView().tint(Velora.inkDeep)
+                    } else {
+                        Image(systemName: "location.fill")
+                        Text(T("Use my current location", "Usar mi ubicación actual"))
+                    }
+                }
+                .frame(maxWidth: .infinity)
+            }
+            .buttonStyle(GoldButtonStyle(filled: false))
+            .disabled(isLocating)
+
+            if let locationError {
+                MessageBanner(text: locationError, tone: .error)
+            } else if draft.lastLatitude != nil {
+                MessageBanner(
+                    text: T("Location ready. You can still edit the city label above.",
+                            "Ubicación lista. Puedes editar la ciudad arriba."),
+                    tone: .info
+                )
+            }
+
+            Text(T("If you deny permission, enter your city manually. Discovery works best with a real location.",
+                   "Si deniegas el permiso, escribe tu ciudad. El descubrimiento funciona mejor con ubicación real."))
+                .font(Velora.label(12, .regular))
+                .foregroundStyle(Velora.textMuted)
         }
     }
 
@@ -496,6 +581,23 @@ struct OnboardingView: View {
             Text(ZodiacCompatibility.disclaimer)
                 .font(Velora.label(12, .regular))
                 .foregroundStyle(Velora.textMuted)
+        }
+    }
+
+    private func requestLocationForDraft() async {
+        locationError = nil
+        isLocating = true
+        defer { isLocating = false }
+        do {
+            let fix = try await LocationService.shared.requestOneShot()
+            draft.lastLatitude = fix.latitude
+            draft.lastLongitude = fix.longitude
+            draft.lastLocationAccuracyM = fix.accuracyM
+            if let city = fix.cityLabel, !city.isEmpty {
+                draft.cityLabel = city
+            }
+        } catch {
+            locationError = error.localizedDescription
         }
     }
 }
@@ -588,6 +690,37 @@ struct PreferenceControls: View {
                     SelectablePill(title: mode.localizedName, isSelected: preferences.sortMode == mode) {
                         preferences.sortMode = mode
                     }
+                }
+            }
+
+            VStack(alignment: .leading, spacing: 12) {
+                SectionEyebrow(text: T("Safety filters", "Filtros de seguridad"))
+                Toggle(isOn: $preferences.verifiedOnly) {
+                    Text(T("Verified profiles only", "Solo perfiles verificados"))
+                        .font(Velora.label(14, .regular))
+                        .foregroundStyle(Velora.textPrimary)
+                }
+                .tint(Velora.gold)
+                Toggle(isOn: $preferences.appleOnly) {
+                    Text(T("Apple Sign-In users only", "Solo usuarios con Apple"))
+                        .font(Velora.label(14, .regular))
+                        .foregroundStyle(Velora.textPrimary)
+                }
+                .tint(Velora.gold)
+            }
+
+            VStack(alignment: .leading, spacing: 12) {
+                SectionEyebrow(text: T("Dealbreakers", "Tratos innegociables"))
+                ForEach(DealbreakerKey.allCases) { key in
+                    Toggle(isOn: Binding(
+                        get: { preferences.isDealbreakerEnabled(key) },
+                        set: { preferences.setDealbreaker(key, enabled: $0) }
+                    )) {
+                        Text(key.localizedExcludeTitle)
+                            .font(Velora.label(14, .regular))
+                            .foregroundStyle(Velora.textPrimary)
+                    }
+                    .tint(Velora.gold)
                 }
             }
 

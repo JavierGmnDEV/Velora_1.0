@@ -62,6 +62,104 @@ enum VeloraApiClient {
     }
   }
 
+  struct MyProfileDTO: Decodable {
+    let userId: String
+    let displayName: String?
+    let birthDate: String?
+    let age: Int?
+    let gender: String?
+    let bio: String?
+    let cityDisplay: String?
+    let occupation: String?
+    let showOccupation: Bool?
+    let heightCm: Int?
+    let lookingFor: String?
+    let religion: String?
+    let interests: [String]?
+    let verificationStatus: String?
+    let onboardingCompletedAt: String?
+    enum CodingKeys: String, CodingKey {
+      case userId = "user_id"
+      case displayName = "display_name"
+      case birthDate = "birth_date"
+      case age, gender, bio, interests, religion, occupation
+      case cityDisplay = "city_display"
+      case showOccupation = "show_occupation"
+      case heightCm = "height_cm"
+      case lookingFor = "looking_for"
+      case verificationStatus = "verification_status"
+      case onboardingCompletedAt = "onboarding_completed_at"
+    }
+  }
+
+  struct PreferencesDTO: Decodable {
+    let interestedIn: [String]?
+    let minAge: Int?
+    let maxAge: Int?
+    let maxDistanceKm: Int?
+    let lookingFor: String?
+    let verifiedOnly: Bool?
+    let appleOnly: Bool?
+    let dealbreakers: [String: Bool]?
+    enum CodingKeys: String, CodingKey {
+      case interestedIn = "interested_in"
+      case minAge = "min_age"
+      case maxAge = "max_age"
+      case maxDistanceKm = "max_distance_km"
+      case lookingFor = "looking_for"
+      case verifiedOnly = "verified_only"
+      case appleOnly = "apple_only"
+      case dealbreakers
+    }
+  }
+
+  struct PrivacyDTO: Decodable {
+    var profilePaused: Bool
+    var hideExactLocation: Bool
+    var hideAge: Bool
+    var showOnlineStatus: Bool
+    var incognito: Bool
+    var allowReadReceipts: Bool
+    enum CodingKeys: String, CodingKey {
+      case profilePaused = "profile_paused"
+      case hideExactLocation = "hide_exact_location"
+      case hideAge = "hide_age"
+      case showOnlineStatus = "show_online_status"
+      case incognito
+      case allowReadReceipts = "allow_read_receipts"
+    }
+
+    init(from settings: PrivacySettings) {
+      profilePaused = settings.profilePaused
+      hideExactLocation = settings.hideExactLocation
+      hideAge = settings.hideAge
+      showOnlineStatus = settings.showOnlineStatus
+      incognito = settings.incognito
+      allowReadReceipts = settings.allowReadReceipts
+    }
+
+    func toSettings() -> PrivacySettings {
+      var s = PrivacySettings()
+      s.profilePaused = profilePaused
+      s.hideExactLocation = hideExactLocation
+      s.hideAge = hideAge
+      s.showOnlineStatus = showOnlineStatus
+      s.incognito = incognito
+      s.allowReadReceipts = allowReadReceipts
+      return s
+    }
+
+    init(from decoder: Decoder) throws {
+      let c = try decoder.container(keyedBy: CodingKeys.self)
+      profilePaused = try c.decodeIfPresent(Bool.self, forKey: .profilePaused) ?? false
+      hideExactLocation = try c.decodeIfPresent(Bool.self, forKey: .hideExactLocation) ?? true
+      hideAge = try c.decodeIfPresent(Bool.self, forKey: .hideAge) ?? false
+      showOnlineStatus = try c.decodeIfPresent(Bool.self, forKey: .showOnlineStatus) ?? false
+      incognito = try c.decodeIfPresent(Bool.self, forKey: .incognito) ?? false
+      allowReadReceipts = try c.decodeIfPresent(Bool.self, forKey: .allowReadReceipts) ?? true
+    }
+  }
+
   struct EntitlementDTO: Decodable {
     let accessType: String
     let hasAccess: Bool
@@ -80,6 +178,7 @@ enum VeloraApiClient {
     let gender: String
     let bio: String?
     let cityDisplay: String?
+    let occupation: String?
     let distanceBucketKm: Double?
     let heightCm: Int?
     let lookingFor: String?
@@ -89,12 +188,11 @@ enum VeloraApiClient {
     enum CodingKeys: String, CodingKey {
       case userId = "user_id"
       case displayName = "display_name"
-      case age, gender, bio
+      case age, gender, bio, occupation, interests
       case cityDisplay = "city_display"
       case distanceBucketKm = "distance_bucket_km"
       case heightCm = "height_cm"
       case lookingFor = "looking_for"
-      case interests
       case isVerified = "is_verified"
       case photoUrls = "photo_urls"
     }
@@ -109,10 +207,15 @@ enum VeloraApiClient {
       profile.goals = RelationshipGoal.fromApi(lookingFor)
       profile.bio = bio ?? ""
       profile.cityLabel = cityDisplay ?? ""
+      profile.occupation = occupation ?? ""
+      profile.showOccupation = !(occupation ?? "").isEmpty
       profile.approximateDistanceKm = Int(distanceBucketKm ?? 0)
       profile.interests = Interest.fromApi(interests ?? [])
       profile.remotePhotoURLs = photoUrls ?? []
       profile.verification = (isVerified == true) ? .photoVerified : .unverified
+      if let heightCm {
+        profile.heightCm = heightCm
+      }
       return profile
     }
   }
@@ -225,18 +328,51 @@ enum VeloraApiClient {
 
   static func rewriteStorageURL(_ raw: String) -> String { raw }
 
+  // MARK: - Auth
+
   static func devLogin(deviceId: String, email: String?) async throws -> AuthResponseDTO {
     var body: [String: Any] = ["device_id": deviceId]
     if let email, !email.isEmpty { body["email"] = email }
-    return try decode(await postJSON(path: "/v1/auth/dev", json: body, bearer: nil))
+    return try decode(await postJSON(path: "/v1/auth/dev", json: body, bearer: nil, allowsRetry: false))
+  }
+
+  /// Renueva access + refresh (rotación). Se llama solo o tras un 401.
+  @discardableResult
+  static func refreshSession() async throws -> AuthResponseDTO {
+    try await TokenRefreshCoordinator.shared.refresh()
   }
 
   static func fetchMe(accessToken: String) async throws -> MeDTO {
-    try decode(await getJSON(path: "/v1/me", bearer: accessToken))
+    try decode(await getJSON(path: "/v1/me", bearer: accessToken, allowsRetry: false))
+  }
+
+  static func fetchMyProfile() async throws -> MyProfileDTO {
+    try decode(await getJSON(path: "/v1/me/profile", bearer: try requireToken()))
+  }
+
+  static func fetchPreferences() async throws -> PreferencesDTO {
+    try decode(await getJSON(path: "/v1/me/preferences", bearer: try requireToken()))
+  }
+
+  static func fetchPrivacy() async throws -> PrivacyDTO {
+    try decode(await getJSON(path: "/v1/me/privacy", bearer: try requireToken()))
+  }
+
+  static func putPrivacy(_ settings: PrivacySettings) async throws -> PrivacyDTO {
+    let dto = PrivacyDTO(from: settings)
+    let body: [String: Any] = [
+      "profile_paused": dto.profilePaused,
+      "hide_exact_location": dto.hideExactLocation,
+      "hide_age": dto.hideAge,
+      "show_online_status": dto.showOnlineStatus,
+      "incognito": dto.incognito,
+      "allow_read_receipts": dto.allowReadReceipts
+    ]
+    return try decode(await putJSON(path: "/v1/me/privacy", json: body, bearer: try requireToken()))
   }
 
   static func logout(accessToken: String) async throws {
-    _ = try await postJSON(path: "/v1/auth/logout", json: [:], bearer: accessToken)
+    _ = try await postJSON(path: "/v1/auth/logout", json: [:], bearer: accessToken, allowsRetry: false)
   }
 
   static func startTrial() async throws -> EntitlementDTO {
@@ -245,6 +381,68 @@ enum VeloraApiClient {
 
   static func fetchEntitlement() async throws -> EntitlementDTO {
     try decode(await getJSON(path: "/v1/billing/entitlement", bearer: try requireToken()))
+  }
+
+  static func verifyAppStoreTransaction(signedTransaction: String) async throws -> EntitlementDTO {
+    try decode(
+      await postJSON(
+        path: "/v1/billing/app-store/verify",
+        json: ["signed_transaction": signedTransaction],
+        bearer: try requireToken()
+      )
+    )
+  }
+
+  static func signInWithApple(identityToken: String, deviceId: String) async throws -> AuthResponseDTO {
+    try decode(
+      await postJSON(
+        path: "/v1/auth/apple",
+        json: [
+          "identity_token": identityToken,
+          "device_id": deviceId
+        ],
+        bearer: nil,
+        allowsRetry: false
+      )
+    )
+  }
+
+  static func deleteAccount() async throws {
+    _ = try await deleteJSON(path: "/v1/me", bearer: try requireToken())
+  }
+
+  static func reportUser(userId: UUID, reasonCode: String, freeText: String?) async throws {
+    var body: [String: Any] = [
+      "reason_code": reasonCode,
+      "context_type": "profile"
+    ]
+    if let freeText, !freeText.isEmpty {
+      body["free_text"] = String(freeText.prefix(1000))
+    }
+    _ = try await postJSON(
+      path: "/v1/users/\(userId.uuidString.lowercased())/report",
+      json: body,
+      bearer: try requireToken()
+    )
+  }
+
+  static func registerPushToken(_ token: String, environment: String) async throws {
+    _ = try await putJSON(
+      path: "/v1/devices/push-token",
+      json: [
+        "token": token,
+        "environment": environment
+      ],
+      bearer: try requireToken()
+    )
+  }
+
+  static func unregisterPushToken(_ token: String) async throws {
+    _ = try await deleteJSON(
+      path: "/v1/devices/push-token",
+      bearer: try requireToken(),
+      json: ["token": token]
+    )
   }
 
   struct UploadUrlItemDTO: Decodable {
@@ -268,6 +466,8 @@ enum VeloraApiClient {
     gender: String,
     bio: String,
     cityDisplay: String,
+    occupation: String,
+    showOccupation: Bool,
     heightCm: Int,
     lookingFor: String,
     religion: String,
@@ -279,6 +479,8 @@ enum VeloraApiClient {
       "gender": gender,
       "bio": bio,
       "city_display": cityDisplay,
+      "occupation": occupation,
+      "show_occupation": showOccupation,
       "height_cm": heightCm,
       "looking_for": lookingFor,
       "religion": religion,
@@ -435,16 +637,21 @@ enum VeloraApiClient {
     return url
   }
 
-  private static func getJSON(path: String, bearer: String?) async throws -> Data {
+  private static func getJSON(path: String, bearer: String?, allowsRetry: Bool = true) async throws -> Data {
     var request = URLRequest(url: try url(for: path))
     request.httpMethod = "GET"
     if let bearer {
       request.setValue("Bearer \(bearer)", forHTTPHeaderField: "Authorization")
     }
-    return try await perform(request)
+    return try await perform(request, allowsRetry: allowsRetry)
   }
 
-  private static func postJSON(path: String, json: [String: Any], bearer: String?) async throws -> Data {
+  private static func postJSON(
+    path: String,
+    json: [String: Any],
+    bearer: String?,
+    allowsRetry: Bool = true
+  ) async throws -> Data {
     var request = URLRequest(url: try url(for: path))
     request.httpMethod = "POST"
     request.setValue("application/json", forHTTPHeaderField: "Content-Type")
@@ -452,7 +659,7 @@ enum VeloraApiClient {
       request.setValue("Bearer \(bearer)", forHTTPHeaderField: "Authorization")
     }
     request.httpBody = try JSONSerialization.data(withJSONObject: json)
-    return try await perform(request)
+    return try await perform(request, allowsRetry: allowsRetry)
   }
 
   private static func putJSON(path: String, json: [String: Any], bearer: String?) async throws -> Data {
@@ -463,6 +670,23 @@ enum VeloraApiClient {
       request.setValue("Bearer \(bearer)", forHTTPHeaderField: "Authorization")
     }
     request.httpBody = try JSONSerialization.data(withJSONObject: json)
+    return try await perform(request)
+  }
+
+  private static func deleteJSON(
+    path: String,
+    bearer: String?,
+    json: [String: Any]? = nil
+  ) async throws -> Data {
+    var request = URLRequest(url: try url(for: path))
+    request.httpMethod = "DELETE"
+    if let bearer {
+      request.setValue("Bearer \(bearer)", forHTTPHeaderField: "Authorization")
+    }
+    if let json {
+      request.setValue("application/json", forHTTPHeaderField: "Content-Type")
+      request.httpBody = try JSONSerialization.data(withJSONObject: json)
+    }
     return try await perform(request)
   }
 
@@ -483,7 +707,7 @@ enum VeloraApiClient {
     _ = try await perform(request)
   }
 
-  private static func perform(_ request: URLRequest) async throws -> Data {
+  private static func perform(_ request: URLRequest, allowsRetry: Bool = true) async throws -> Data {
     let (data, response): (Data, URLResponse)
     do {
       (data, response) = try await URLSession.shared.data(for: request)
@@ -493,10 +717,30 @@ enum VeloraApiClient {
     guard let http = response as? HTTPURLResponse else {
       throw ApiError.badStatus(-1, nil)
     }
-    guard (200..<300).contains(http.statusCode) else {
-      throw ApiError.badStatus(http.statusCode, String(data: data, encoding: .utf8))
+    if (200..<300).contains(http.statusCode) {
+      return data
     }
-    return data
+
+    let path = request.url?.path ?? ""
+    let isAuthEndpoint = path.contains("/v1/auth/refresh")
+      || path.contains("/v1/auth/dev")
+      || path.contains("/v1/auth/apple")
+    let hadBearer = request.value(forHTTPHeaderField: "Authorization") != nil
+
+    if http.statusCode == 401, allowsRetry, hadBearer, !isAuthEndpoint {
+      do {
+        try await TokenRefreshCoordinator.shared.refresh()
+      } catch {
+        throw ApiError.badStatus(401, String(data: data, encoding: .utf8))
+      }
+      var retry = request
+      if let token = AuthTokenStore.accessToken {
+        retry.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization")
+      }
+      return try await perform(retry, allowsRetry: false)
+    }
+
+    throw ApiError.badStatus(http.statusCode, String(data: data, encoding: .utf8))
   }
 
   private static func decode<T: Decodable>(_ data: Data) throws -> T {
@@ -505,6 +749,55 @@ enum VeloraApiClient {
     } catch {
       throw ApiError.decoding
     }
+  }
+}
+
+/// Single-flight refresh so parallel 401s don't burn a rotated refresh token.
+actor TokenRefreshCoordinator {
+  static let shared = TokenRefreshCoordinator()
+
+  private var inFlight: Task<VeloraApiClient.AuthResponseDTO, Error>?
+
+  @discardableResult
+  func refresh() async throws -> VeloraApiClient.AuthResponseDTO {
+    if let inFlight {
+      return try await inFlight.value
+    }
+    let task = Task<VeloraApiClient.AuthResponseDTO, Error> {
+      guard let refresh = AuthTokenStore.refreshToken, !refresh.isEmpty else {
+        throw VeloraApiClient.ApiError.notAuthenticated
+      }
+      var request = URLRequest(url: try VeloraApiClient.urlForRefresh())
+      request.httpMethod = "POST"
+      request.setValue("application/json", forHTTPHeaderField: "Content-Type")
+      request.httpBody = try JSONSerialization.data(withJSONObject: ["refresh_token": refresh])
+      let (data, response) = try await URLSession.shared.data(for: request)
+      guard let http = response as? HTTPURLResponse else {
+        throw VeloraApiClient.ApiError.badStatus(-1, nil)
+      }
+      guard (200..<300).contains(http.statusCode) else {
+        // Refresh muerto → limpia sesión local.
+        AuthTokenStore.clear()
+        throw VeloraApiClient.ApiError.badStatus(http.statusCode, String(data: data, encoding: .utf8))
+      }
+      let auth = try JSONDecoder().decode(VeloraApiClient.AuthResponseDTO.self, from: data)
+      AuthTokenStore.save(
+        accessToken: auth.accessToken,
+        refreshToken: auth.refreshToken,
+        userId: auth.user.id
+      )
+      return auth
+    }
+    inFlight = task
+    defer { inFlight = nil }
+    return try await task.value
+  }
+}
+
+extension VeloraApiClient {
+  /// Exposed for the refresh coordinator (same base URL rules).
+  fileprivate static func urlForRefresh() throws -> URL {
+    try url(for: "/v1/auth/refresh")
   }
 }
 

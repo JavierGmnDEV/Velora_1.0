@@ -200,6 +200,57 @@ struct ZodiacSettings: Codable, Equatable, Sendable {
     }
 }
 
+// MARK: - Religion (API snake_case)
+
+enum ProfileReligion: String, Codable, CaseIterable, Identifiable, Sendable {
+    case christian, catholic, jewish, muslim, hindu, buddhist
+    case spiritual, agnostic, atheist, other
+    case preferNotToSay = "prefer_not_to_say"
+
+    var id: String { rawValue }
+
+    var localizedName: String {
+        switch self {
+        case .christian: T("Christian", "Cristiana/o")
+        case .catholic: T("Catholic", "Católica/o")
+        case .jewish: T("Jewish", "Judía/o")
+        case .muslim: T("Muslim", "Musulmana/o")
+        case .hindu: T("Hindu", "Hindú")
+        case .buddhist: T("Buddhist", "Budista")
+        case .spiritual: T("Spiritual", "Espiritual")
+        case .agnostic: T("Agnostic", "Agnóstica/o")
+        case .atheist: T("Atheist", "Ateísta")
+        case .other: T("Other", "Otra")
+        case .preferNotToSay: T("Prefer not to say", "Prefiero no decirlo")
+        }
+    }
+
+    static func fromApi(_ raw: String?) -> ProfileReligion {
+        guard let raw, let value = ProfileReligion(rawValue: raw) else { return .preferNotToSay }
+        return value
+    }
+}
+
+/// Server dealbreaker attribute keys (`profile_attributes`).
+enum DealbreakerKey: String, CaseIterable, Identifiable, Sendable {
+    case smoker, hasKids = "has_kids", wantsPets = "wants_pets", vegan, athletic
+
+    var id: String { rawValue }
+
+    var localizedExcludeTitle: String {
+        switch self {
+        case .smoker: T("No smokers", "Sin fumadores")
+        case .hasKids: T("No kids", "Sin hijos")
+        case .wantsPets: T("Doesn't want pets", "Que no quiera mascotas")
+        case .vegan: T("Not vegan", "Que no sea vegana/o")
+        case .athletic: T("Not athletic-focused", "Que no sea solo atlético")
+        }
+    }
+
+    /// Value stored in dealbreakers JSON: exclude people who declare this as `true`.
+    var excludedAttributeValue: Bool { false }
+}
+
 // MARK: - Discovery preferences
 
 struct DiscoveryPreferences: Codable, Equatable, Sendable {
@@ -211,6 +262,10 @@ struct DiscoveryPreferences: Codable, Equatable, Sendable {
     var maxDistanceKm: Int = 50
     /// Up to three relationship intents the user is open to.
     var goals: Set<RelationshipGoal> = [.longTerm]
+    var verifiedOnly: Bool = false
+    var appleOnly: Bool = false
+    /// Keys are AttributeCode values; value is the required attribute on candidates.
+    var dealbreakers: [String: Bool] = [:]
 
     // Optional filters — used only for ranking.
     var preferredLanguages: Set<String> = []
@@ -229,6 +284,18 @@ struct DiscoveryPreferences: Codable, Equatable, Sendable {
             case .distance: T("Closest first", "Más cercanos")
             }
         }
+    }
+
+    mutating func setDealbreaker(_ key: DealbreakerKey, enabled: Bool) {
+        if enabled {
+            dealbreakers[key.rawValue] = key.excludedAttributeValue
+        } else {
+            dealbreakers.removeValue(forKey: key.rawValue)
+        }
+    }
+
+    func isDealbreakerEnabled(_ key: DealbreakerKey) -> Bool {
+        dealbreakers[key.rawValue] != nil
     }
 }
 
@@ -255,9 +322,12 @@ struct Profile: Identifiable, Codable, Equatable, Sendable {
     var bio: String = ""
     var occupation: String = ""
     var showOccupation: Bool = true
+    /// Height in centimetres (API `height_cm`, 120…250).
+    var heightCm: Int = 170
+    var religion: ProfileReligion = .preferNotToSay
     var interests: Set<Interest> = []
     var languages: Set<String> = ["Español"]
-    /// Coarse city label. VELORA never stores or shows a precise coordinate.
+    /// Coarse city label. Exact coordinates are never shown in the UI.
     var cityLabel: String = ""
     /// Distance in km from the signed-in user, rounded before display.
     var approximateDistanceKm: Int = 0
@@ -268,6 +338,10 @@ struct Profile: Identifiable, Codable, Equatable, Sendable {
     var zodiac = ZodiacSettings()
     var questionnaire = QuestionnaireAnswers()
     var privacy = PrivacySettings()
+    /// Last GPS fix used for `PUT /v1/me/location` (not shown to other users).
+    var lastLatitude: Double?
+    var lastLongitude: Double?
+    var lastLocationAccuracyM: Double?
 
     var age: Int {
         let years = Calendar.gregorianUTC.dateComponents([.year], from: birthDate, to: Date()).year

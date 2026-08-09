@@ -5,5 +5,5 @@ enum VeloraFeatureFlags {
   /// Live selfie vs profile-photo check (Vision on-device).
   /// Disabled for now — re-enable and restore the onboarding gate when ready.
   /// See `PENDIENTE_VERIFICACION_SELFIE.md`.
-  static let selfieVerificationEnabled = false
+  static let selfieVerificationEnabled = true
 }

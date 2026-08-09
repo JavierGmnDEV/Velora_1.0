@@ -135,7 +135,13 @@ struct SettingsView: View {
             titleVisibility: .visible
         ) {
             Button(T("Delete everything", "Eliminar todo"), role: .destructive) {
-                state.deleteAccount()
+                Task {
+                    let ok = await state.deleteAccountAsync()
+                    if !ok, let err = state.syncError {
+                        // Keep sheet messaging via syncError on settings if needed.
+                        _ = err
+                    }
+                }
             }
             Button(T("Cancel", "Cancelar"), role: .cancel) {}
         } message: {
@@ -208,6 +214,17 @@ struct SettingsView: View {
                             showPaywall = true
                         }
                         .buttonStyle(GoldButtonStyle())
+                    }
+                case .none:
+                    VStack(alignment: .leading, spacing: 10) {
+                        Text(T("Checking your access…", "Comprobando tu acceso…"))
+                            .font(Velora.label(15, .semibold))
+                            .foregroundStyle(Velora.textSecondary)
+                        Button(T("Unlock forever · \(state.purchases.priceLabel)",
+                                 "Desbloquear para siempre · \(state.purchases.priceLabel)")) {
+                            showPaywall = true
+                        }
+                        .buttonStyle(GoldButtonStyle(filled: false))
                     }
                 }
                 Button(T("Restore purchase", "Restaurar compra")) {
@@ -423,8 +440,8 @@ struct PrivacyScreen: View {
                         isOn: $appState.profile.privacy.allowReadReceipts
                     )
 
-                    Text(T("VELORA stores a coarse city-level location only. Precise coordinates are never uploaded, shown, or shared.",
-                           "VELORA guarda solo una ubicación aproximada a nivel de ciudad. Las coordenadas precisas nunca se suben, muestran ni comparten."))
+                    Text(T("VELORA uploads approximate coordinates only for matching. Exact position is never shown to other users.",
+                           "VELORA sube coordenadas aproximadas solo para el matching. La posición exacta nunca se muestra a otros usuarios."))
                         .font(Velora.label(12, .regular))
                         .foregroundStyle(Velora.textMuted)
                         .padding(.top, 10)
@@ -436,6 +453,9 @@ struct PrivacyScreen: View {
         .navigationTitle(T("Privacy", "Privacidad"))
         .navigationBarTitleDisplayMode(.inline)
         .toolbarBackground(Velora.ink, for: .navigationBar)
+        .onDisappear {
+            Task { await state.syncPrivacyToBackend() }
+        }
     }
 
     private func privacyToggle(_ title: String, _ subtitle: String, isOn: Binding<Bool>) -> some View {

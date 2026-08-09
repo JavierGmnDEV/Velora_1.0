@@ -70,6 +70,10 @@ struct Match: Identifiable, Codable, Equatable, Sendable {
     var openingReminderSent: Bool = false
     /// Backend conversation id (nil in pure local demo mode).
     var conversationId: UUID?
+    /// Unread count from inbox API (0 when unknown).
+    var unreadCount: Int = 0
+    /// Preview line when full message history is not loaded yet.
+    var lastMessagePreview: String?
 
 
     // MARK: Opening-message rule (max 5 unanswered messages per side)
@@ -115,6 +119,13 @@ struct Match: Identifiable, Codable, Equatable, Sendable {
     var isEnded: Bool { lifecycle == .ended }
 
     var lastActivity: Date { messages.last?.sentAt ?? createdAt }
+
+    var inboxSortDate: Date { messages.last?.sentAt ?? createdAt }
+
+    /// True when the inbox should list this match (has messages or a server preview).
+    var appearsInInbox: Bool {
+        !isEnded && (!messages.isEmpty || !(lastMessagePreview ?? "").isEmpty || (unreadCount > 0))
+    }
 
     /// True when I am the one who owes a reply.
     var iOweReply: Bool {

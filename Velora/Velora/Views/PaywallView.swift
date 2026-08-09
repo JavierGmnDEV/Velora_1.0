@@ -83,7 +83,7 @@ struct PaywallView: View {
                         Button(T("Restore purchase", "Restaurar compra")) {
                             Task {
                                 await purchases.restorePurchases()
-                                if purchases.lifetimeUnlocked { dismiss() }
+                                if purchases.accessState.hasFullAccess { dismiss() }
                             }
                         }
                         .buttonStyle(QuietButtonStyle())
@@ -116,7 +116,7 @@ struct PaywallView: View {
     private var headline: String {
         switch purchases.accessState {
         case .lifetime: T("You own VELORA", "VELORA es tuya")
-        case .trialExpired: T("Your free trial has ended", "Tu prueba gratuita terminó")
+        case .trialExpired, .none: T("Your free trial has ended", "Tu prueba gratuita terminó")
         case .trial: T("Keep VELORA forever", "Conserva VELORA para siempre")
         }
     }
@@ -125,7 +125,7 @@ struct PaywallView: View {
         switch purchases.accessState {
         case .lifetime:
             T("Lifetime access is active. Thank you.", "El acceso de por vida está activo. Gracias.")
-        case .trialExpired:
+        case .trialExpired, .none:
             T("Unlock lifetime access with a single payment. Your profile, matches and conversations are waiting exactly where you left them.",
               "Desbloquea el acceso de por vida con un solo pago. Tu perfil, tus matches y tus conversaciones te esperan tal como los dejaste.")
         case .trial(let days):

@@ -106,9 +106,17 @@ final class AppState {
 
     func bootstrap() async {
         ServerClock.shared.tick()
-        purchases.startTrialIfNeeded()
+        if AuthTokenStore.shouldRefreshAccessToken {
+            do {
+                try await VeloraApiClient.refreshSession()
+            } catch {
+                syncError = error.localizedDescription
+            }
+        }
         await purchases.loadProducts()
-        await purchases.refreshEntitlements()
+        await purchases.syncEntitlementWithBackend(startTrialIfNeeded: true)
+        PushNotificationService.requestAuthorizationAndRegister()
+        PushNotificationService.registerWithBackendIfPossible()
         await refreshDirectory()
         evaluateMatchLifecycles()
     }
@@ -147,14 +155,13 @@ final class AppState {
                 profile.bio = profile.bio.isEmpty ? "Tester principal de Velora." : profile.bio
                 profile.cityLabel = profile.cityLabel.isEmpty ? "Miami" : profile.cityLabel
             }
-            if let ent = try? await VeloraApiClient.fetchEntitlement(), ent.hasAccess {
-                purchases.startTrialIfNeeded()
-            } else {
-                _ = try? await VeloraApiClient.startTrial()
-                purchases.startTrialIfNeeded()
-            }
+            await purchases.syncEntitlementWithBackend(startTrialIfNeeded: true)
+            PushNotificationService.requestAuthorizationAndRegister()
+            PushNotificationService.registerWithBackendIfPossible()
+            await hydrateSessionFromBackend()
             await refreshDirectory()
             await refreshMatchesFromBackend()
+            await refreshInboxFromBackend()
             sessionTick += 1
             persist()
         } catch {
@@ -205,20 +212,124 @@ final class AppState {
             _ = try await auth.signInWithDevBackend(deviceId: deviceId, email: email)
             useBackendDirectory()
             sessionTick += 1
-            if let ent = try? await VeloraApiClient.fetchEntitlement(), ent.hasAccess {
-                purchases.startTrialIfNeeded()
-            } else {
-                _ = try? await VeloraApiClient.startTrial()
-                purchases.startTrialIfNeeded()
-            }
+            await purchases.syncEntitlementWithBackend(startTrialIfNeeded: true)
+            PushNotificationService.requestAuthorizationAndRegister()
+            PushNotificationService.registerWithBackendIfPossible()
+            await hydrateSessionFromBackend()
             await refreshDirectory()
             await refreshMatchesFromBackend()
+            await refreshInboxFromBackend()
             persist()
         } catch {
             // Cuenta local ya válida; el API puede estar caído.
             syncError = error.localizedDescription
             directory = SampleDirectory()
             persist()
+        }
+    }
+
+    /// Rehydrate profile / prefs / privacy / onboarding from the API after login.
+    func hydrateSessionFromBackend() async {
+        guard AuthTokenStore.accessToken != nil else { return }
+        do {
+            if let token = AuthTokenStore.accessToken {
+                _ = try? await VeloraApiClient.fetchMe(accessToken: token)
+            }
+            let remote = try await VeloraApiClient.fetchMyProfile()
+            applyMyProfile(remote)
+            if let prefs = try? await VeloraApiClient.fetchPreferences() {
+                applyPreferences(prefs)
+            }
+            if let privacy = try? await VeloraApiClient.fetchPrivacy() {
+                profile.privacy = privacy.toSettings()
+            }
+            syncError = nil
+            persist()
+        } catch {
+            // Soft-fail: local cache remains.
+            syncError = error.localizedDescription
+        }
+    }
+
+    private func applyMyProfile(_ remote: VeloraApiClient.MyProfileDTO) {
+        if let name = remote.displayName, !name.isEmpty {
+            profile.displayName = name
+        }
+        if let birth = remote.birthDate {
+            let formatter = DateFormatter()
+            formatter.calendar = Calendar(identifier: .gregorian)
+            formatter.locale = Locale(identifier: "en_US_POSIX")
+            formatter.timeZone = TimeZone(secondsFromGMT: 0)
+            formatter.dateFormat = "yyyy-MM-dd"
+            if let date = formatter.date(from: birth) {
+                profile.birthDate = date
+            }
+        } else if let age = remote.age {
+            profile.birthDate = Calendar.gregorianUTC.date(byAdding: .year, value: -age, to: Date()) ?? profile.birthDate
+        }
+        if let gender = remote.gender {
+            profile.gender = Gender.fromApi(gender)
+        }
+        if let bio = remote.bio {
+            profile.bio = bio
+        }
+        if let city = remote.cityDisplay {
+            profile.cityLabel = city
+        }
+        if let occupation = remote.occupation {
+            profile.occupation = occupation
+        }
+        if let showOccupation = remote.showOccupation {
+            profile.showOccupation = showOccupation
+        }
+        if let height = remote.heightCm {
+            profile.heightCm = height
+        }
+        profile.religion = ProfileReligion.fromApi(remote.religion)
+        if let looking = remote.lookingFor {
+            profile.goals = RelationshipGoal.fromApi(looking)
+        }
+        if let interests = remote.interests {
+            profile.interests = Interest.fromApi(interests)
+        }
+        if remote.verificationStatus == "approved" {
+            profile.verification = .photoVerified
+        }
+        if remote.onboardingCompletedAt != nil {
+            hasCompletedOnboarding = true
+        }
+        if let id = UUID(uuidString: remote.userId) {
+            profile.id = id
+        }
+    }
+
+    private func applyPreferences(_ remote: VeloraApiClient.PreferencesDTO) {
+        if let interested = remote.interestedIn, !interested.isEmpty {
+            preferences.interestedIn = Set(interested.map { Gender.fromApi($0) })
+        }
+        if let minAge = remote.minAge { preferences.minAge = minAge }
+        if let maxAge = remote.maxAge { preferences.maxAge = maxAge }
+        if let maxDistance = remote.maxDistanceKm { preferences.maxDistanceKm = maxDistance }
+        if let looking = remote.lookingFor {
+            preferences.goals = RelationshipGoal.fromApi(looking)
+        }
+        if let verifiedOnly = remote.verifiedOnly { preferences.verifiedOnly = verifiedOnly }
+        if let appleOnly = remote.appleOnly { preferences.appleOnly = appleOnly }
+        if let dealbreakers = remote.dealbreakers { preferences.dealbreakers = dealbreakers }
+    }
+
+    func syncPrivacyToBackend() async {
+        guard AuthTokenStore.accessToken != nil else {
+            persist()
+            return
+        }
+        do {
+            let saved = try await VeloraApiClient.putPrivacy(profile.privacy)
+            profile.privacy = saved.toSettings()
+            syncError = nil
+            persist()
+        } catch {
+            syncError = error.localizedDescription
         }
     }
 
@@ -245,15 +356,19 @@ final class AppState {
         formatter.dateFormat = "yyyy-MM-dd"
         let birthStr = formatter.string(from: profile.birthDate)
 
+        var profile = profile
+
         try await VeloraApiClient.putProfile(
             displayName: profile.displayName,
             birthDate: birthStr,
             gender: profile.gender.apiValue,
             bio: profile.bio,
-            cityDisplay: profile.cityLabel.isEmpty ? "Miami" : profile.cityLabel,
-            heightCm: 170,
+            cityDisplay: profile.cityLabel.isEmpty ? "Unknown" : profile.cityLabel,
+            occupation: profile.occupation,
+            showOccupation: profile.showOccupation,
+            heightCm: min(250, max(120, profile.heightCm)),
             lookingFor: profile.goals.apiLookingFor,
-            religion: "prefer_not_to_say",
+            religion: profile.religion.rawValue,
             interests: profile.interests.map(\.localizedName)
         )
 
@@ -264,8 +379,23 @@ final class AppState {
             try await VeloraApiClient.uploadPhotos(jpegDataList: jpegs)
         }
 
-        // Misma zona que los bots de prueba (Miami).
-        try await VeloraApiClient.putLocation(lat: 25.7617, lon: -80.1918, accuracyM: 50)
+        if profile.lastLatitude == nil || profile.lastLongitude == nil,
+           let fix = try? await LocationService.shared.requestOneShot() {
+            profile.lastLatitude = fix.latitude
+            profile.lastLongitude = fix.longitude
+            profile.lastLocationAccuracyM = fix.accuracyM
+            if profile.cityLabel.isEmpty, let city = fix.cityLabel {
+                profile.cityLabel = city
+            }
+        }
+        if let lat = profile.lastLatitude, let lon = profile.lastLongitude {
+            try await VeloraApiClient.putLocation(
+                lat: lat,
+                lon: lon,
+                accuracyM: profile.lastLocationAccuracyM
+            )
+        }
+        // If still no location, skip putLocation (manual city only). Do not fake Miami.
 
         try await VeloraApiClient.putPreferences(
             interestedIn: preferences.interestedIn.map(\.apiValue),
@@ -273,21 +403,14 @@ final class AppState {
             maxAge: preferences.maxAge,
             maxDistanceKm: max(1, preferences.maxDistanceKm),
             lookingFor: preferences.goals.apiLookingFor,
-            verifiedOnly: false,
-            appleOnly: false,
-            dealbreakers: [:]
+            verifiedOnly: preferences.verifiedOnly,
+            appleOnly: preferences.appleOnly,
+            dealbreakers: preferences.dealbreakers
         )
 
         try await VeloraApiClient.completeProfile()
 
-        do {
-            let ent = try await VeloraApiClient.fetchEntitlement()
-            if !ent.hasAccess {
-                _ = try await VeloraApiClient.startTrial()
-            }
-        } catch {
-            _ = try? await VeloraApiClient.startTrial()
-        }
+        await purchases.syncEntitlementWithBackend(startTrialIfNeeded: true)
 
         self.profile = profile
         self.preferences = preferences
@@ -319,9 +442,11 @@ final class AppState {
                 gender: profile.gender.apiValue,
                 bio: profile.bio,
                 cityDisplay: profile.cityLabel,
-                heightCm: 170,
+                occupation: profile.occupation,
+                showOccupation: profile.showOccupation,
+                heightCm: min(250, max(120, profile.heightCm)),
                 lookingFor: profile.goals.apiLookingFor,
-                religion: "prefer_not_to_say",
+                religion: profile.religion.rawValue,
                 interests: profile.interests.map(\.localizedName)
             )
             let jpegs: [Data] = profile.photoNames.compactMap { id in
@@ -354,9 +479,9 @@ final class AppState {
                 maxAge: preferences.maxAge,
                 maxDistanceKm: max(1, preferences.maxDistanceKm),
                 lookingFor: preferences.goals.apiLookingFor,
-                verifiedOnly: false,
-                appleOnly: false,
-                dealbreakers: [:]
+                verifiedOnly: preferences.verifiedOnly,
+                appleOnly: preferences.appleOnly,
+                dealbreakers: preferences.dealbreakers
             )
             self.preferences = preferences
             persist()
@@ -803,11 +928,29 @@ final class AppState {
     }
 
     func report(profileID: UUID, reason: ReportReason, note: String) {
+        Task { await reportAsync(profileID: profileID, reason: reason, note: note) }
+    }
+
+    func reportAsync(profileID: UUID, reason: ReportReason, note: String) async {
+        let trimmed = String(note.prefix(500))
+        if directory.isLive {
+            do {
+                try await VeloraApiClient.reportUser(
+                    userId: profileID,
+                    reasonCode: reason.apiReasonCode,
+                    freeText: trimmed.isEmpty ? nil : trimmed
+                )
+                syncError = nil
+            } catch {
+                syncError = error.localizedDescription
+                return
+            }
+        }
         reports.append(SafetyReport(
             reportedProfileID: profileID, reason: reason,
-            note: String(note.prefix(500)), createdAt: ServerClock.shared.now
+            note: trimmed, createdAt: ServerClock.shared.now
         ))
-        SafetyLog.shared.record(.userReported, detail: reason.rawValue)
+        SafetyLog.shared.record(.userReported, detail: reason.apiReasonCode)
         block(profileID: profileID)
     }
 
@@ -849,23 +992,89 @@ final class AppState {
             matches = built
             syncError = nil
             persist()
+            await refreshInboxFromBackend()
+        } catch {
+            syncError = error.localizedDescription
+        }
+    }
+
+    /// Merge `GET /v1/conversations` previews / unread into local matches.
+    func refreshInboxFromBackend() async {
+        guard directory.isLive, AuthTokenStore.accessToken != nil else { return }
+        do {
+            let inbox = try await VeloraApiClient.fetchInbox()
+            var byMatchId: [UUID: Int] = [:]
+            for (index, match) in matches.enumerated() {
+                byMatchId[match.id] = index
+            }
+            for item in inbox {
+                let matchId = UUID(uuidString: item.matchId) ?? UUID()
+                let conversationId = UUID(uuidString: item.conversationId)
+                if let index = byMatchId[matchId] {
+                    matches[index].lastMessagePreview = item.lastMessagePreview
+                    matches[index].unreadCount = item.unreadCount ?? 0
+                    if matches[index].conversationId == nil {
+                        matches[index].conversationId = conversationId
+                    }
+                    if matches[index].messages.isEmpty,
+                       let preview = item.lastMessagePreview,
+                       !preview.isEmpty {
+                        matches[index].messages = [
+                            Message(sender: .them, text: preview, sentAt: ServerClock.shared.now)
+                        ]
+                    }
+                } else {
+                    var match = Match(
+                        id: matchId,
+                        profile: item.otherUser.toProfile(),
+                        createdAt: ServerClock.shared.now,
+                        conversationId: conversationId
+                    )
+                    match.lastMessagePreview = item.lastMessagePreview
+                    match.unreadCount = item.unreadCount ?? 0
+                    if let preview = item.lastMessagePreview, !preview.isEmpty {
+                        match.messages = [
+                            Message(sender: .them, text: preview, sentAt: ServerClock.shared.now)
+                        ]
+                    }
+                    matches.append(match)
+                }
+            }
+            syncError = nil
+            persist()
         } catch {
             syncError = error.localizedDescription
         }
     }
 
     func signOut() {
+        PushNotificationService.unregisterFromBackend()
         auth.signOut()
         directory = SampleDirectory()
+        purchases.clearServerEntitlementCache()
         syncError = nil
         authError = nil
         sessionTick += 1
         SafetyLog.shared.record(.signOut)
     }
 
-    /// Deletes the account and every locally cached trace of it.
+    /// Deletes the account on the server (when live), then clears local state.
     func deleteAccount() {
-        auth.deleteAccount()
+        Task { await deleteAccountAsync() }
+    }
+
+    @discardableResult
+    func deleteAccountAsync() async -> Bool {
+        if directory.isLive || AuthTokenStore.accessToken != nil {
+            do {
+                try await VeloraApiClient.deleteAccount()
+            } catch {
+                syncError = error.localizedDescription
+                return false
+            }
+        }
+        PushNotificationService.unregisterFromBackend()
+        auth.deleteAccountLocalOnly()
         profile = Profile()
         preferences = DiscoveryPreferences()
         matches = []
@@ -875,8 +1084,37 @@ final class AppState {
         reports = []
         hasCompletedOnboarding = false
         hasAcceptedLegal = false
+        directory = SampleDirectory()
         PersistedState.clear()
+        sessionTick += 1
         SafetyLog.shared.record(.accountDeleted)
+        return true
+    }
+
+    /// Completes Apple Sign-In against the backend and arms trial/push.
+    func finishAppleSignIn(identityToken: String, displayName: String?, email: String?) async throws {
+        isAuthenticating = true
+        authError = nil
+        defer { isAuthenticating = false }
+        _ = try await auth.signInWithAppleBackend(
+            identityToken: identityToken,
+            displayName: displayName,
+            email: email
+        )
+        if let displayName, !displayName.isEmpty, profile.displayName.isEmpty {
+            profile.displayName = displayName
+        }
+        useBackendDirectory()
+        await purchases.syncEntitlementWithBackend(startTrialIfNeeded: true)
+        PushNotificationService.requestAuthorizationAndRegister()
+        PushNotificationService.registerWithBackendIfPossible()
+        await hydrateSessionFromBackend()
+        await refreshDirectory()
+        await refreshMatchesFromBackend()
+        await refreshInboxFromBackend()
+        persist()
+        noteSessionChanged()
+        SafetyLog.shared.record(.signIn, detail: "provider=apple")
     }
 
     // MARK: Persistence

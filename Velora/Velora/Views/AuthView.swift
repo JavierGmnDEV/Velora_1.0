@@ -3,6 +3,7 @@
 //  VELORA
 //
 //  Sign up, sign in, account recovery and Sign in with Apple.
+//  Production (Release): Apple only. DEBUG: email + /v1/auth/dev tooling.
 //
 
 import AuthenticationServices
@@ -34,6 +35,15 @@ struct AuthView: View {
     @Environment(\.dismiss) private var dismiss
 
     @State var mode: Mode
+    /// When false (Release), only Sign in with Apple is shown.
+    var allowsEmailAuth: Bool = {
+        #if DEBUG
+        true
+        #else
+        false
+        #endif
+    }()
+
     @State private var email: String = ""
     @State private var password: String = ""
     @State private var errorMessage: String?
@@ -48,30 +58,13 @@ struct AuthView: View {
                 VStack(alignment: .leading, spacing: 22) {
                     header
 
-                    VStack(spacing: 12) {
-                        VeloraField(
-                            title: T("Email", "Correo electrónico"),
-                            text: $email,
-                            symbol: "envelope",
-                            keyboard: .emailAddress,
-                            contentType: .emailAddress
-                        )
-                        if mode != .recover {
-                            VeloraField(
-                                title: T("Password", "Contraseña"),
-                                text: $password,
-                                symbol: "lock",
-                                isSecure: true,
-                                contentType: mode == .signUp ? .newPassword : .password
-                            )
-                        }
-                    }
-
-                    if mode == .signUp {
-                        Text(T("At least 8 characters and one number. VELORA never stores your password in plain text.",
-                               "Al menos 8 caracteres y un número. VELORA nunca guarda tu contraseña en texto plano."))
-                            .font(Velora.label(12, .regular))
-                            .foregroundStyle(Velora.textMuted)
+                    if allowsEmailAuth {
+                        emailForm
+                    } else {
+                        Text(T("Use Sign in with Apple to create or open your VELORA account.",
+                               "Usa Iniciar sesión con Apple para crear o abrir tu cuenta de VELORA."))
+                            .font(Velora.label(14, .regular))
+                            .foregroundStyle(Velora.textSecondary)
                     }
 
                     if let errorMessage {
@@ -81,70 +74,32 @@ struct AuthView: View {
                         MessageBanner(text: infoMessage, tone: .info)
                     }
 
-                    Button {
-                        submit()
-                    } label: {
-                        if isSubmitting || state.isAuthenticating {
-                            ProgressView().tint(Velora.inkDeep)
-                                .frame(maxWidth: .infinity, minHeight: 54)
-                        } else {
-                            Text(mode.actionTitle)
-                        }
-                    }
-                    .buttonStyle(GoldButtonStyle())
-                    .disabled(isSubmitting || state.isAuthenticating)
-
-                    if mode != .recover {
-                        dividerRow
-
-                        SignInWithAppleButton(.continue) { request in
-                            request.requestedScopes = [.fullName, .email]
-                        } onCompletion: { result in
-                            handleApple(result)
-                        }
-                        .signInWithAppleButtonStyle(.white)
-                        .frame(height: 54)
-                        .clipShape(Capsule())
-
-                        #if targetEnvironment(simulator)
-                        Button(T("Continue with Apple (simulator)", "Continuar con Apple (simulador)")) {
-                            finishAppleFallback()
-                        }
-                        .buttonStyle(GoldButtonStyle(filled: false))
-                        #endif
-
-                        #if DEBUG
+                    if allowsEmailAuth {
                         Button {
-                            Task {
-                                await state.signInAsTesterJavier()
-                                if state.authError == nil { dismiss() }
-                                else { errorMessage = state.authError }
-                            }
+                            submit()
                         } label: {
-                            if state.isAuthenticating {
-                                ProgressView().tint(Velora.gold)
+                            if isSubmitting || state.isAuthenticating {
+                                ProgressView().tint(Velora.inkDeep)
+                                    .frame(maxWidth: .infinity, minHeight: 54)
                             } else {
-                                Text("Entrar como Javier (backend)")
+                                Text(mode.actionTitle)
                             }
                         }
-                        .buttonStyle(GoldButtonStyle(filled: false))
-                        .disabled(state.isAuthenticating)
+                        .buttonStyle(GoldButtonStyle())
+                        .disabled(isSubmitting || state.isAuthenticating)
 
-                        Button {
-                            Task {
-                                await state.signInWithDevBackend()
-                                if state.authError == nil { dismiss() }
-                                else { errorMessage = state.authError }
-                            }
-                        } label: {
-                            Text(T("Continue with backend", "Continuar con backend"))
+                        if mode != .recover {
+                            dividerRow
                         }
-                        .buttonStyle(QuietButtonStyle())
-                        .disabled(state.isAuthenticating)
-                        #endif
                     }
 
-                    footerLinks
+                    if mode != .recover || !allowsEmailAuth {
+                        appleButtons
+                    }
+
+                    if allowsEmailAuth {
+                        footerLinks
+                    }
                 }
                 .padding(24)
                 .padding(.bottom, 40)
@@ -166,10 +121,102 @@ struct AuthView: View {
         }
     }
 
+    @ViewBuilder
+    private var emailForm: some View {
+        VStack(spacing: 12) {
+            VeloraField(
+                title: T("Email", "Correo electrónico"),
+                text: $email,
+                symbol: "envelope",
+                keyboard: .emailAddress,
+                contentType: .emailAddress
+            )
+            if mode != .recover {
+                VeloraField(
+                    title: T("Password", "Contraseña"),
+                    text: $password,
+                    symbol: "lock",
+                    isSecure: true,
+                    contentType: mode == .signUp ? .newPassword : .password
+                )
+            }
+        }
+
+        if mode == .signUp {
+            Text(T("At least 8 characters and one number. DEBUG only — production uses Sign in with Apple.",
+                   "Al menos 8 caracteres y un número. Solo DEBUG: en producción se usa Iniciar sesión con Apple."))
+                .font(Velora.label(12, .regular))
+                .foregroundStyle(Velora.textMuted)
+        }
+
+        if mode == .recover {
+            MessageBanner(
+                text: T("Password recovery isn't available on the server yet. Use Sign in with Apple in production.",
+                        "La recuperación de contraseña aún no está en el server. En producción usa Iniciar sesión con Apple."),
+                tone: .info
+            )
+        }
+    }
+
+    @ViewBuilder
+    private var appleButtons: some View {
+        if state.isAuthenticating {
+            ProgressView().tint(Velora.gold)
+                .frame(maxWidth: .infinity, minHeight: 54)
+        } else {
+            SignInWithAppleButton(.continue) { request in
+                request.requestedScopes = [.fullName, .email]
+            } onCompletion: { result in
+                handleApple(result)
+            }
+            .signInWithAppleButtonStyle(.white)
+            .frame(height: 54)
+            .clipShape(Capsule())
+        }
+
+        #if DEBUG && targetEnvironment(simulator)
+        Button(T("Continue with Apple (simulator → backend via DEBUG login)",
+                 "Continuar con Apple (simulador → backend vía login DEBUG)")) {
+            finishAppleFallback()
+        }
+        .buttonStyle(GoldButtonStyle(filled: false))
+        #endif
+
+        #if DEBUG
+        Button {
+            Task {
+                await state.signInAsTesterJavier()
+                if state.authError == nil { dismiss() }
+                else { errorMessage = state.authError }
+            }
+        } label: {
+            if state.isAuthenticating {
+                ProgressView().tint(Velora.gold)
+            } else {
+                Text("Entrar como Javier (backend)")
+            }
+        }
+        .buttonStyle(GoldButtonStyle(filled: false))
+        .disabled(state.isAuthenticating)
+
+        Button {
+            Task {
+                await state.signInWithDevBackend()
+                if state.authError == nil { dismiss() }
+                else { errorMessage = state.authError }
+            }
+        } label: {
+            Text(T("Continue with backend", "Continuar con backend"))
+        }
+        .buttonStyle(QuietButtonStyle())
+        .disabled(state.isAuthenticating)
+        #endif
+    }
+
     private var header: some View {
         VStack(alignment: .leading, spacing: 8) {
             SectionEyebrow(text: "VELORA")
-            Text(mode.title)
+            Text(allowsEmailAuth ? mode.title : T("Continue with Apple", "Continuar con Apple"))
                 .font(Velora.display(32))
                 .foregroundStyle(Velora.textPrimary)
         }
@@ -238,43 +285,54 @@ struct AuthView: View {
                 }
             }
         case .recover:
-            do {
-                try state.auth.requestRecovery(email: email)
-                infoMessage = T(
-                    "If that email is registered, a recovery link is on its way.",
-                    "Si ese correo está registrado, te enviaremos un enlace de recuperación."
-                )
-            } catch {
-                errorMessage = error.localizedDescription
-            }
+            infoMessage = T(
+                "Password recovery isn't wired to the server. Use Sign in with Apple, or DEBUG email login.",
+                "La recuperación no está en el server. Usa Iniciar sesión con Apple, o login email en DEBUG."
+            )
         }
     }
 
     private func handleApple(_ result: Result<ASAuthorization, Error>) {
-        do {
-            _ = try state.auth.completeAppleSignIn(result)
-            state.purchases.startTrialIfNeeded()
-            state.noteSessionChanged()
-            SafetyLog.shared.record(.signIn, detail: "provider=apple")
-            dismiss()
-        } catch AuthError.cancelled {
-            errorMessage = nil
-        } catch {
-            #if targetEnvironment(simulator)
-            finishAppleFallback()
-            #else
-            errorMessage = error.localizedDescription
-            #endif
+        Task {
+            isSubmitting = true
+            defer { isSubmitting = false }
+            do {
+                let payload = try state.auth.completeAppleSignIn(result)
+                try await state.finishAppleSignIn(
+                    identityToken: payload.identityToken,
+                    displayName: payload.displayName,
+                    email: payload.email
+                )
+                dismiss()
+            } catch AuthError.cancelled {
+                errorMessage = nil
+            } catch {
+                #if DEBUG && targetEnvironment(simulator)
+                finishAppleFallback()
+                #else
+                errorMessage = error.localizedDescription
+                #endif
+            }
         }
     }
 
     private func finishAppleFallback() {
+        #if DEBUG
         errorMessage = nil
-        _ = state.auth.signInWithAppleFallback()
-        state.purchases.startTrialIfNeeded()
-        state.noteSessionChanged()
-        SafetyLog.shared.record(.signIn, detail: "provider=apple-fallback")
-        dismiss()
+        Task {
+            // Simulator has no real Apple token — use stable DEBUG backend identity.
+            await state.signInWithDevBackend(
+                deviceId: "velora-apple-sim-\(AuthTokenStore.stableDeviceId)",
+                email: "apple-sim@velora.test"
+            )
+            if state.authError == nil {
+                SafetyLog.shared.record(.signIn, detail: "provider=apple-sim-fallback")
+                dismiss()
+            } else {
+                errorMessage = state.authError
+            }
+        }
+        #endif
     }
 }
 
@@ -377,4 +435,3 @@ struct MessageBanner: View {
         .transition(.opacity.combined(with: .move(edge: .top)))
     }
 }
-

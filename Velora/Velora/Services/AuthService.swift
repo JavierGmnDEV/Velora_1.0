@@ -145,7 +145,7 @@ final class AuthService {
 
     // MARK: Sign in with Apple
 
-    func completeAppleSignIn(_ result: Result<ASAuthorization, Error>) throws -> AuthSession {
+    func completeAppleSignIn(_ result: Result<ASAuthorization, Error>) throws -> (identityToken: String, displayName: String?, email: String?) {
         switch result {
         case .failure(let error):
             if let authError = error as? ASAuthorizationError, authError.code == .canceled {
@@ -159,23 +159,54 @@ final class AuthService {
             guard let credential = authorization.credential as? ASAuthorizationAppleIDCredential else {
                 throw AuthError.appleUnavailable(T("Unexpected Apple response.", "Respuesta inesperada de Apple."))
             }
+            guard let tokenData = credential.identityToken,
+                  let identityToken = String(data: tokenData, encoding: .utf8),
+                  !identityToken.isEmpty
+            else {
+                throw AuthError.appleUnavailable(
+                    T("Apple did not return an identity token.", "Apple no devolvió un identity token.")
+                )
+            }
             let name = [credential.fullName?.givenName, credential.fullName?.familyName]
                 .compactMap { $0 }
                 .joined(separator: " ")
-            let session = AuthSession(
-                userID: credential.user,
-                email: credential.email ?? "",
-                displayName: name.isEmpty ? nil : name,
-                provider: .apple,
-                createdAt: Date()
+            return (
+                identityToken,
+                name.isEmpty ? nil : name,
+                credential.email
             )
-            activate(session)
-            return session
         }
     }
 
+    /// Exchanges Apple identity token for Velora JWT session.
+    @discardableResult
+    func signInWithAppleBackend(
+        identityToken: String,
+        displayName: String? = nil,
+        email: String? = nil
+    ) async throws -> AuthSession {
+        let auth = try await VeloraApiClient.signInWithApple(
+            identityToken: identityToken,
+            deviceId: AuthTokenStore.stableDeviceId
+        )
+        AuthTokenStore.save(
+            accessToken: auth.accessToken,
+            refreshToken: auth.refreshToken,
+            userId: auth.user.id
+        )
+        let session = AuthSession(
+            userID: auth.user.id,
+            email: auth.user.email ?? email ?? "",
+            displayName: displayName,
+            provider: .apple,
+            createdAt: Date()
+        )
+        activate(session)
+        return session
+    }
+
     /// Local Apple session used when Sign in with Apple is unavailable
-    /// (simulator / capability not yet enabled on the App ID).
+    /// (simulator / capability not yet enabled on the App ID). DEBUG only.
     func signInWithAppleFallback(displayName: String? = nil) -> AuthSession {
         let session = AuthSession(
             userID: "apple.local.\(UUID().uuidString)",
@@ -224,6 +255,7 @@ final class AuthService {
     // MARK: Session
 
     func signOut() {
+        PushNotificationService.unregisterFromBackend()
         let token = AuthTokenStore.accessToken
         session = nil
         UserDefaults.standard.removeObject(forKey: Self.sessionKey)
@@ -234,7 +266,7 @@ final class AuthService {
     }
 
     /// Full account deletion, performed from inside the app (App Store requirement).
-    func deleteAccount() {
+    func deleteAccountLocalOnly() {
         if let email = session?.email {
             var accounts = storedAccounts()
             accounts.removeValue(forKey: email)
