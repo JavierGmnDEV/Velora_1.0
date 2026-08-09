@@ -2,7 +2,7 @@
 //  MatchesView.swift
 //  VELORA
 //
-//  Match list with the inactivity state of every conversation made visible.
+//  Match list with WhatsApp-style square status tiles, profile viewer and chat.
 //
 
 import SwiftUI
@@ -10,6 +10,7 @@ import SwiftUI
 struct MatchesView: View {
     @Environment(AppState.self) private var state
     @State private var openMatchID: UUID?
+    @State private var profileMatch: Match?
 
     private var liveMatches: [Match] { state.matches.filter { !$0.isEnded } }
     private var endedMatches: [Match] { state.matches.filter(\.isEnded) }
@@ -30,7 +31,7 @@ struct MatchesView: View {
             } else {
                 ScrollView {
                     VStack(alignment: .leading, spacing: 26) {
-                        if !newMatches.isEmpty { newMatchesRow }
+                        if !liveMatches.isEmpty { statusStrip }
                         if !conversations.isEmpty { conversationList }
                         if !endedMatches.isEmpty { endedList }
                     }
@@ -45,34 +46,60 @@ struct MatchesView: View {
         .navigationDestination(item: $openMatchID) { matchID in
             ChatView(matchID: matchID)
         }
+        .sheet(item: $profileMatch) { match in
+            MatchProfileView(match: match) {
+                profileMatch = nil
+                openMatchID = match.id
+            }
+        }
         .onAppear { state.evaluateMatchLifecycles() }
+        .task {
+            if !state.isUsingDemoData {
+                await state.refreshMatchesFromBackend()
+            }
+        }
     }
 
-    private var newMatchesRow: some View {
+    /// Horizontal strip of square tiles (WhatsApp-status style).
+    private var statusStrip: some View {
         VStack(alignment: .leading, spacing: 12) {
-            SectionEyebrow(text: T("New matches", "Nuevos matches"))
+            SectionEyebrow(text: T("Your matches", "Tus matches"))
                 .padding(.horizontal, 20)
+
             ScrollView(.horizontal, showsIndicators: false) {
                 HStack(spacing: 14) {
-                    ForEach(newMatches) { match in
+                    ForEach(liveMatches) { match in
                         Button {
-                            openMatchID = match.id
+                            profileMatch = match
                         } label: {
                             VStack(spacing: 8) {
-                                AvatarView(profile: match.profile, size: 76)
-                                    .overlay {
-                                        Circle().strokeBorder(Velora.goldSheen, lineWidth: 2)
-                                    }
+                                SquareAvatarView(
+                                    profile: match.profile,
+                                    size: 78,
+                                    showStatusRing: true,
+                                    ringSeen: !match.messages.isEmpty
+                                )
                                 Text(match.profile.displayName)
                                     .font(Velora.label(12, .medium))
                                     .foregroundStyle(Velora.textSecondary)
+                                    .lineLimit(1)
+                                    .frame(width: 78)
+                                if newMatches.contains(where: { $0.id == match.id }) {
+                                    Text(T("New", "Nuevo"))
+                                        .font(Velora.label(10, .semibold))
+                                        .foregroundStyle(Velora.gold)
+                                }
                             }
                         }
                         .buttonStyle(PressableStyle())
+                        .accessibilityLabel(
+                            T("View \(match.profile.displayName)'s profile",
+                              "Ver el perfil de \(match.profile.displayName)")
+                        )
                     }
                 }
+                .padding(.horizontal, 20)
             }
-            .contentMargins(.horizontal, 20, for: .scrollContent)
         }
     }
 
@@ -81,9 +108,35 @@ struct MatchesView: View {
             SectionEyebrow(text: T("Conversations", "Conversaciones"))
                 .padding(.horizontal, 20)
             ForEach(conversations) { match in
-                Button { openMatchID = match.id } label: { MatchRow(match: match) }
+                HStack(spacing: 0) {
+                    Button {
+                        profileMatch = match
+                    } label: {
+                        SquareAvatarView(
+                            profile: match.profile,
+                            size: 58,
+                            showStatusRing: false
+                        )
+                    }
                     .buttonStyle(PressableStyle())
-                    .padding(.horizontal, 20)
+                    .padding(.leading, 14)
+
+                    Button {
+                        openMatchID = match.id
+                    } label: {
+                        MatchRow(match: match, showsAvatar: false)
+                    }
+                    .buttonStyle(PressableStyle())
+                }
+                .background {
+                    RoundedRectangle(cornerRadius: 20, style: .continuous)
+                        .fill(Velora.surfaceRaised.opacity(0.7))
+                        .overlay {
+                            RoundedRectangle(cornerRadius: 20, style: .continuous)
+                                .strokeBorder(statusTint(for: match).opacity(0.35), lineWidth: 1)
+                        }
+                }
+                .padding(.horizontal, 20)
             }
         }
     }
@@ -94,9 +147,19 @@ struct MatchesView: View {
                 .padding(.horizontal, 20)
             ForEach(endedMatches) { match in
                 HStack(spacing: 12) {
-                    AvatarView(profile: match.profile, size: 44)
+                    Button {
+                        profileMatch = match
+                    } label: {
+                        SquareAvatarView(
+                            profile: match.profile,
+                            size: 48,
+                            showStatusRing: false
+                        )
                         .grayscale(1)
-                        .opacity(0.5)
+                        .opacity(0.55)
+                    }
+                    .buttonStyle(PressableStyle())
+
                     VStack(alignment: .leading, spacing: 3) {
                         Text(match.profile.displayName)
                             .font(Velora.label(15, .medium))
@@ -124,14 +187,26 @@ struct MatchesView: View {
             }
         }
     }
+
+    private func statusTint(for match: Match) -> Color {
+        switch match.lifecycle {
+        case .awaitingConfirmation: Velora.gold
+        case .finalNotice: Velora.ember
+        case .graceExtended: Velora.jade
+        default: Velora.hairline
+        }
+    }
 }
 
 struct MatchRow: View {
     let match: Match
+    var showsAvatar: Bool = true
 
     var body: some View {
         HStack(spacing: 14) {
-            AvatarView(profile: match.profile, size: 58)
+            if showsAvatar {
+                SquareAvatarView(profile: match.profile, size: 58, showStatusRing: false)
+            }
 
             VStack(alignment: .leading, spacing: 5) {
                 HStack(spacing: 8) {
@@ -159,12 +234,14 @@ struct MatchRow: View {
         }
         .padding(14)
         .background {
-            RoundedRectangle(cornerRadius: 20, style: .continuous)
-                .fill(Velora.surfaceRaised.opacity(0.7))
-                .overlay {
-                    RoundedRectangle(cornerRadius: 20, style: .continuous)
-                        .strokeBorder(statusTint.opacity(0.35), lineWidth: 1)
-                }
+            if showsAvatar {
+                RoundedRectangle(cornerRadius: 20, style: .continuous)
+                    .fill(Velora.surfaceRaised.opacity(0.7))
+                    .overlay {
+                        RoundedRectangle(cornerRadius: 20, style: .continuous)
+                            .strokeBorder(statusTint.opacity(0.35), lineWidth: 1)
+                    }
+            }
         }
     }
 
@@ -216,6 +293,7 @@ struct MatchCelebrationView: View {
     var onDismiss: () -> Void
 
     @State private var appeared: Bool = false
+    @State private var showProfile: Bool = false
 
     var body: some View {
         ZStack {
@@ -229,10 +307,16 @@ struct MatchCelebrationView: View {
                     .scaleEffect(appeared ? 1 : 0.8)
                     .opacity(appeared ? 1 : 0)
 
-                AvatarView(profile: match.profile, size: 150)
-                    .overlay { Circle().strokeBorder(Velora.goldSheen, lineWidth: 2) }
-                    .shadow(color: Velora.ember.opacity(0.5), radius: 30)
-                    .scaleEffect(appeared ? 1 : 0.6)
+                Button { showProfile = true } label: {
+                    SquareAvatarView(profile: match.profile, size: 150, showStatusRing: true)
+                        .shadow(color: Velora.ember.opacity(0.5), radius: 30)
+                }
+                .buttonStyle(PressableStyle())
+                .scaleEffect(appeared ? 1 : 0.6)
+
+                Text(T("Tap the photo to see their profile", "Toca la foto para ver su perfil"))
+                    .font(Velora.label(12, .regular))
+                    .foregroundStyle(Velora.textMuted)
 
                 if let compatibility = match.compatibility {
                     Text(compatibility.explanation)
@@ -258,10 +342,12 @@ struct MatchCelebrationView: View {
             }
             .opacity(appeared ? 1 : 0)
         }
+        .sheet(isPresented: $showProfile) {
+            MatchProfileView(match: match, onMessage: onMessage)
+        }
         .onAppear {
             Haptics.tap(.success)
             withAnimation(.spring(response: 0.6, dampingFraction: 0.65)) { appeared = true }
         }
     }
 }
-

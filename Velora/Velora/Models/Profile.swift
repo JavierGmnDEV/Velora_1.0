@@ -262,6 +262,8 @@ struct Profile: Identifiable, Codable, Equatable, Sendable {
     /// Distance in km from the signed-in user, rounded before display.
     var approximateDistanceKm: Int = 0
     var photoNames: [String] = []
+    /// Remote photo URLs from the backend (preferred over local `photoNames` when present).
+    var remotePhotoURLs: [String] = []
     var verification: VerificationState = .unverified
     var zodiac = ZodiacSettings()
     var questionnaire = QuestionnaireAnswers()
@@ -295,11 +297,15 @@ struct Profile: Identifiable, Codable, Equatable, Sendable {
 
     /// Everything the onboarding flow requires before the feed unlocks.
     var isComplete: Bool {
-        !displayName.trimmingCharacters(in: .whitespaces).isEmpty
+        let hasPhotos = !photoNames.isEmpty || !remotePhotoURLs.isEmpty
+        let verificationOK = !VeloraFeatureFlags.selfieVerificationEnabled
+            || verification.isVerified
+            || !remotePhotoURLs.isEmpty
+        return !displayName.trimmingCharacters(in: .whitespaces).isEmpty
             && interests.count >= 3
             && !bio.trimmingCharacters(in: .whitespaces).isEmpty
             && isAdult
-            && !photoNames.isEmpty
-            && verification.isVerified
+            && hasPhotos
+            && verificationOK
     }
 }

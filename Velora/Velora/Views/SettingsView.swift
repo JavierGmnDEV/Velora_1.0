@@ -326,7 +326,9 @@ struct PreferencesScreen: View {
         .navigationBarTitleDisplayMode(.inline)
         .toolbarBackground(Velora.ink, for: .navigationBar)
         .onAppear { draft = state.preferences }
-        .onDisappear { state.preferences = draft }
+        .onDisappear {
+            Task { await state.syncPreferencesToBackend(draft) }
+        }
     }
 }
 

@@ -27,15 +27,21 @@ protocol DirectoryService {
     var isLive: Bool { get }
 }
 
-/// Placeholder for the future networked implementation.
-/// See the setup notes in `AppState` for the endpoints it should call.
+/// Networked directory backed by `/v1/discovery/feed`.
 struct RemoteDirectory: DirectoryService {
-    let baseURL: URL
     var isLive: Bool { true }
 
     func candidates() async throws -> [DirectoryCandidate] {
-        // Intentionally unimplemented: connect the backend here.
-        throw URLError(.unsupportedURL)
+        let profiles = try await VeloraApiClient.fetchFeed()
+        return profiles.map { profile in
+            var preferences = DiscoveryPreferences()
+            preferences.interestedIn = Set(Gender.allCases)
+            preferences.minAge = 18
+            preferences.maxAge = 99
+            preferences.goals = profile.goals.isEmpty ? [.stillFiguringOut] : profile.goals
+            preferences.maxDistanceKm = 200
+            return DirectoryCandidate(profile: profile, preferences: preferences)
+        }
     }
 }
 

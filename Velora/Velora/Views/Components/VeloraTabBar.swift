@@ -116,3 +116,16 @@ struct VeloraTabBar: View {
         }
     }
 }
+
+// MARK: - Hide tab bar while in chat / composer flows
+
+private struct HidesTabBarKey: EnvironmentKey {
+    static let defaultValue: Binding<Bool> = .constant(false)
+}
+
+extension EnvironmentValues {
+    var hidesTabBar: Binding<Bool> {
+        get { self[HidesTabBarKey.self] }
+        set { self[HidesTabBarKey.self] = newValue }
+    }
+}

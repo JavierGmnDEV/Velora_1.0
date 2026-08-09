@@ -14,6 +14,11 @@ struct ProfilePhotoView: View {
     var photoIndex: Int = 0
     var cornerRadius: CGFloat = 28
 
+    private var remoteURL: URL? {
+        guard profile.remotePhotoURLs.indices.contains(photoIndex) else { return nil }
+        return URL(string: profile.remotePhotoURLs[photoIndex])
+    }
+
     private var resolvedImage: UIImage? {
         guard profile.photoNames.indices.contains(photoIndex) else { return nil }
         return ProfilePhotoStore.load(profile.photoNames[photoIndex])
@@ -24,7 +29,23 @@ struct ProfilePhotoView: View {
         // can never widen the frame it sits in.
         Color(Velora.surfaceRaised)
             .overlay {
-                if let resolvedImage {
+                if let remoteURL {
+                    AsyncImage(url: remoteURL) { phase in
+                        switch phase {
+                        case .success(let image):
+                            image
+                                .resizable()
+                                .aspectRatio(contentMode: .fill)
+                        case .failure:
+                            monogram
+                        case .empty:
+                            ProgressView().tint(Velora.gold)
+                        @unknown default:
+                            monogram
+                        }
+                    }
+                    .allowsHitTesting(false)
+                } else if let resolvedImage {
                     Image(uiImage: resolvedImage)
                         .resizable()
                         .aspectRatio(contentMode: .fill)
@@ -56,6 +77,38 @@ struct AvatarView: View {
 
     var body: some View {
         ProfilePhotoView(profile: profile, cornerRadius: size / 2)
+            .frame(width: size, height: size)
+    }
+}
+
+/// Rounded-square avatar with optional WhatsApp-style status ring (for Matches).
+struct SquareAvatarView: View {
+    let profile: Profile
+    var size: CGFloat = 72
+    var showStatusRing: Bool = true
+    var ringSeen: Bool = false
+
+    private var corner: CGFloat { size * 0.22 }
+
+    var body: some View {
+        ProfilePhotoView(profile: profile, cornerRadius: corner * 0.85)
+            .frame(width: size - (showStatusRing ? 8 : 0), height: size - (showStatusRing ? 8 : 0))
+            .clipShape(.rect(cornerRadius: corner * 0.85, style: .continuous))
+            .padding(showStatusRing ? 4 : 0)
+            .background {
+                if showStatusRing {
+                    RoundedRectangle(cornerRadius: corner, style: .continuous)
+                        .strokeBorder(
+                            AngularGradient(
+                                colors: ringSeen
+                                    ? [Color.white.opacity(0.25), Color.white.opacity(0.12)]
+                                    : [Velora.gold, Velora.ember, Velora.goldSoft, Velora.gold],
+                                center: .center
+                            ),
+                            lineWidth: 2.5
+                        )
+                }
+            }
             .frame(width: size, height: size)
     }
 }

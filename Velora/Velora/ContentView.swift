@@ -17,9 +17,11 @@ struct ContentView: View {
             if state.auth.session == nil {
                 WelcomeView()
                     .transition(.opacity)
+                    .id("welcome-\(state.sessionTick)")
             } else if !state.hasCompletedOnboarding {
                 OnboardingView()
                     .transition(.opacity)
+                    .id("onboarding-\(state.sessionTick)")
             } else {
                 MainTabView()
                     .transition(.opacity)
@@ -31,6 +33,7 @@ struct ContentView: View {
         .tint(Velora.gold)
         .animation(.easeInOut(duration: 0.35), value: state.auth.session?.userID)
         .animation(.easeInOut(duration: 0.35), value: state.hasCompletedOnboarding)
+        .animation(.easeInOut(duration: 0.35), value: state.sessionTick)
         .task { await state.bootstrap() }
     }
 }
@@ -42,6 +45,7 @@ struct MainTabView: View {
     @State private var selection: VeloraTab = .discover
     @State private var showPaywall: Bool = false
     @State private var celebrationMatchID: UUID?
+    @State private var hidesTabBar: Bool = false
 
     private var liveMatchCount: Int { state.matches.filter { !$0.isEnded }.count }
     private var messageCount: Int {
@@ -53,12 +57,16 @@ struct MainTabView: View {
             tabContent
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
                 .safeAreaInset(edge: .bottom, spacing: 0) {
-                    VeloraTabBar(
-                        selection: $selection,
-                        matchBadge: liveMatchCount,
-                        messageBadge: messageCount
-                    )
+                    if !hidesTabBar {
+                        VeloraTabBar(
+                            selection: $selection,
+                            matchBadge: liveMatchCount,
+                            messageBadge: messageCount
+                        )
+                        .transition(.move(edge: .bottom).combined(with: .opacity))
+                    }
                 }
+                .animation(.easeInOut(duration: 0.22), value: hidesTabBar)
 
             if let match = state.pendingMatchCelebration {
                 MatchCelebrationView(match: match) {
@@ -77,6 +85,7 @@ struct MainTabView: View {
                     .zIndex(20)
             }
         }
+        .environment(\.hidesTabBar, $hidesTabBar)
         .animation(.easeInOut(duration: 0.3), value: state.pendingMatchCelebration?.id)
         .sheet(isPresented: $showPaywall) {
             PaywallView(isBlocking: !state.purchases.accessState.hasFullAccess)
@@ -85,6 +94,9 @@ struct MainTabView: View {
             guard phase == .active else { return }
             ServerClock.shared.tick()
             state.evaluateMatchLifecycles()
+        }
+        .onChange(of: selection) { _, _ in
+            hidesTabBar = false
         }
     }
 

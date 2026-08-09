@@ -13,11 +13,13 @@ struct ChatView: View {
 
     @Environment(AppState.self) private var state
     @Environment(\.dismiss) private var dismiss
+    @Environment(\.hidesTabBar) private var hidesTabBar
 
     @State private var draft: String = ""
     @State private var rejection: String?
     @State private var showReport: Bool = false
     @State private var showUnmatchConfirm: Bool = false
+    @FocusState private var composerFocused: Bool
 
     private var match: Match? { state.matches.first { $0.id == matchID } }
 
@@ -26,21 +28,22 @@ struct ChatView: View {
             VeloraBackdrop()
 
             if let match {
-                VStack(spacing: 0) {
-                    if match.lifecycle == .awaitingConfirmation || match.lifecycle == .finalNotice {
-                        inactivityBanner(match)
-                            .padding(.horizontal, 16)
-                            .padding(.top, 10)
+                messageList(match)
+                    .safeAreaInset(edge: .top, spacing: 0) {
+                        if match.lifecycle == .awaitingConfirmation || match.lifecycle == .finalNotice {
+                            inactivityBanner(match)
+                                .padding(.horizontal, 16)
+                                .padding(.top, 10)
+                                .padding(.bottom, 6)
+                        }
                     }
-
-                    messageList(match)
-
-                    if match.isEnded {
-                        endedFooter(match)
-                    } else {
-                        composer(match)
+                    .safeAreaInset(edge: .bottom, spacing: 0) {
+                        if match.isEnded {
+                            endedFooter(match)
+                        } else {
+                            composer(match)
+                        }
                     }
-                }
             } else {
                 EmptyStateView(
                     symbol: "questionmark.bubble",
@@ -85,6 +88,14 @@ struct ChatView: View {
                         .foregroundStyle(Velora.gold)
                 }
             }
+            ToolbarItemGroup(placement: .keyboard) {
+                Spacer()
+                Button(T("Done", "Listo")) {
+                    composerFocused = false
+                }
+                .font(Velora.label(15, .semibold))
+                .foregroundStyle(Velora.gold)
+            }
         }
         .toolbarBackground(Velora.ink, for: .navigationBar)
         .sheet(isPresented: $showReport) {
@@ -107,8 +118,24 @@ struct ChatView: View {
             Button(T("Cancel", "Cancelar"), role: .cancel) {}
         }
         .onAppear {
+            hidesTabBar.wrappedValue = true
             state.evaluateMatchLifecycles()
             state.markMessagesRead(in: matchID)
+        }
+        .onDisappear {
+            hidesTabBar.wrappedValue = false
+        }
+        .task(id: matchID) {
+            guard state.isUsingDemoData == false else { return }
+            while !Task.isCancelled {
+                await state.refreshConversationFromBackend(matchId: matchID)
+                // Si Camila unmatcheó, el match desaparece.
+                if state.matches.first(where: { $0.id == matchID }) == nil {
+                    dismiss()
+                    return
+                }
+                try? await Task.sleep(nanoseconds: 2_500_000_000)
+            }
         }
     }
 
@@ -235,7 +262,10 @@ struct ChatView: View {
                     RoundedRectangle(cornerRadius: 22, style: .continuous)
                         .fill(Color.white.opacity(0.06))
                 }
+                .focused($composerFocused)
                 .disabled(!canSend(match))
+                .submitLabel(.send)
+                .onSubmit { send(in: match) }
 
                 Button {
                     send(in: match)
@@ -251,9 +281,14 @@ struct ChatView: View {
                 .opacity(canSend(match) ? 1 : 0.4)
             }
             .padding(.horizontal, 16)
+            .padding(.top, 8)
             .padding(.bottom, 10)
         }
-        .background(.ultraThinMaterial)
+        .background {
+            Rectangle()
+                .fill(.ultraThinMaterial)
+                .ignoresSafeArea(edges: .bottom)
+        }
     }
 
     private func openingCounter(_ match: Match) -> some View {

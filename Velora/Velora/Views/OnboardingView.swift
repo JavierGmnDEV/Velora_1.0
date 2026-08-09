@@ -16,6 +16,7 @@ struct OnboardingView: View {
     @State private var underageWarning: Bool = false
     @State private var finishError: String?
     @State private var showPhotoVerification = false
+    @State private var isFinishing = false
 
     private let totalSteps = 6
 
@@ -53,7 +54,8 @@ struct OnboardingView: View {
             }
         }
         .sheet(isPresented: $showPhotoVerification) {
-            if let main = draft.photoNames.first,
+            if VeloraFeatureFlags.selfieVerificationEnabled,
+               let main = draft.photoNames.first,
                let image = ProfilePhotoStore.load(main) {
                 PhotoVerificationSheet(
                     profileImage: image,
@@ -118,13 +120,21 @@ struct OnboardingView: View {
                     }
                     .buttonStyle(QuietButtonStyle())
                     .frame(width: 70)
+                    .disabled(isFinishing)
                 }
-                Button(step == totalSteps - 1 ? T("Enter VELORA", "Entrar en VELORA") : T("Continue", "Continuar")) {
+                Button {
                     advance()
+                } label: {
+                    if isFinishing || state.isSyncing {
+                        ProgressView().tint(Velora.inkDeep)
+                            .frame(maxWidth: .infinity, minHeight: 54)
+                    } else {
+                        Text(step == totalSteps - 1 ? T("Enter VELORA", "Entrar en VELORA") : T("Continue", "Continuar"))
+                    }
                 }
                 .buttonStyle(GoldButtonStyle())
-                .disabled(!canAdvance)
-                .opacity(canAdvance ? 1 : 0.45)
+                .disabled(!canAdvance || isFinishing || state.isSyncing)
+                .opacity(canAdvance && !isFinishing ? 1 : 0.45)
             }
         }
     }
@@ -134,7 +144,8 @@ struct OnboardingView: View {
         case 0:
             !draft.displayName.trimmingCharacters(in: .whitespaces).isEmpty && draft.isAdult
         case 2:
-            !draft.photoNames.isEmpty && draft.verification.isVerified
+            !draft.photoNames.isEmpty
+                && (!VeloraFeatureFlags.selfieVerificationEnabled || draft.verification.isVerified)
         case 3:
             draft.interests.count >= 3
                 && !draft.bio.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
@@ -173,7 +184,15 @@ struct OnboardingView: View {
             withAnimation(.spring(response: 0.35, dampingFraction: 0.85)) { step = 3 }
             return
         }
-        if draft.photoNames.isEmpty || !draft.verification.isVerified {
+        if draft.photoNames.isEmpty {
+            finishError = T(
+                "Add at least one profile photo before entering VELORA.",
+                "Añade al menos una foto de perfil antes de entrar en VELORA."
+            )
+            withAnimation(.spring(response: 0.35, dampingFraction: 0.85)) { step = 2 }
+            return
+        }
+        if VeloraFeatureFlags.selfieVerificationEnabled, !draft.verification.isVerified {
             finishError = T(
                 "Add a face photo and complete selfie verification before entering VELORA.",
                 "Añade una foto de tu cara y completa la verificación con selfie antes de entrar en VELORA."
@@ -182,10 +201,15 @@ struct OnboardingView: View {
             return
         }
 
-        state.profile = draft
-        state.preferences = preferences
-        state.hasCompletedOnboarding = true
-        state.rebuildDeck()
+        Task {
+            isFinishing = true
+            defer { isFinishing = false }
+            do {
+                try await state.completeOnboardingToBackend(profile: draft, preferences: preferences)
+            } catch {
+                finishError = error.localizedDescription
+            }
+        }
     }
 
     // MARK: Steps
@@ -294,67 +318,66 @@ struct OnboardingView: View {
         VStack(alignment: .leading, spacing: 20) {
             StepHeader(
                 title: T("Your photos", "Tus fotos"),
-                subtitle: T("Add a clear photo of your face, then verify with a live selfie so others know it's really you.",
-                            "Añade una foto clara de tu cara y verifícala con un selfie en vivo para demostrar que eres tú.")
+                subtitle: T("A clear face shot as cover works best. Tap + to fill the next slot.",
+                            "Una foto clara de tu cara como portada funciona mejor. Toca + para el siguiente hueco.")
             )
 
-            LazyVGrid(columns: [GridItem(.adaptive(minimum: 100), spacing: 12)], spacing: 12) {
-                ForEach(0..<6, id: \.self) { index in
-                    ProfilePhotoSlot(
-                        index: index,
-                        photoNames: Binding(
-                            get: { draft.photoNames },
-                            set: { draft.photoNames = $0 }
-                        ),
-                        onChanged: {
-                            // Changing photos invalidates a previous verification.
-                            if draft.verification.isVerified {
-                                draft.verification = .unverified
-                            }
-                        }
-                    )
+            ProfilePhotoGrid(
+                photoNames: Binding(
+                    get: { draft.photoNames },
+                    set: { draft.photoNames = $0 }
+                ),
+                onChanged: {
+                    if VeloraFeatureFlags.selfieVerificationEnabled,
+                       draft.verification.isVerified {
+                        draft.verification = .unverified
+                    }
                 }
-            }
+            )
 
             if draft.photoNames.isEmpty {
                 MessageBanner(
-                    text: T("Your main photo is required and must clearly show your face.",
-                            "Tu foto principal es obligatoria y debe mostrar claramente tu rostro."),
+                    text: T("Cover photo required — face clearly visible.",
+                            "Portada obligatoria: que se vea bien la cara."),
                     tone: .info
-                )
-            } else if !draft.verification.isVerified {
-                MessageBanner(
-                    text: T("Next: take a selfie so we can confirm the photo is really you — this helps prevent catfishing.",
-                            "Siguiente: tómate un selfie para confirmar que la foto eres tú. Así evitamos el catfishing."),
-                    tone: .info
-                )
-            } else {
-                MessageBanner(
-                    text: T("Photo verified. You're good to continue.",
-                            "Foto verificada. Ya puedes continuar."),
-                    tone: .success
                 )
             }
 
-            Button {
-                showPhotoVerification = true
-            } label: {
-                HStack {
-                    Image(systemName: draft.verification.isVerified ? "checkmark.seal.fill" : "camera.viewfinder")
-                    Text(draft.verification.isVerified
-                         ? T("Verified — tap to re-check", "Verificado — tocar para repetir")
-                         : T("Verify with a live selfie", "Verificar con un selfie en vivo"))
-                    Spacer()
+            if VeloraFeatureFlags.selfieVerificationEnabled {
+                if draft.verification.isVerified {
+                    MessageBanner(
+                        text: T("Photo verified. You're good to continue.",
+                                "Foto verificada. Ya puedes continuar."),
+                        tone: .success
+                    )
+                } else if !draft.photoNames.isEmpty {
+                    MessageBanner(
+                        text: T("Next: take a selfie so we can confirm the photo is really you.",
+                                "Siguiente: tómate un selfie para confirmar que la foto eres tú."),
+                        tone: .info
+                    )
                 }
-            }
-            .buttonStyle(GoldButtonStyle(filled: !draft.verification.isVerified))
-            .disabled(draft.photoNames.isEmpty)
-            .opacity(draft.photoNames.isEmpty ? 0.45 : 1)
 
-            Text(T("We only use the selfie to compare faces on your device. It is not shown on your profile.",
-                   "Solo usamos el selfie para comparar rostros en tu dispositivo. No se muestra en tu perfil."))
-                .font(Velora.label(12, .regular))
-                .foregroundStyle(Velora.textMuted)
+                Button {
+                    showPhotoVerification = true
+                } label: {
+                    HStack {
+                        Image(systemName: draft.verification.isVerified ? "checkmark.seal.fill" : "camera.viewfinder")
+                        Text(draft.verification.isVerified
+                             ? T("Verified — tap to re-check", "Verificado — tocar para repetir")
+                             : T("Verify with a live selfie", "Verificar con un selfie en vivo"))
+                        Spacer()
+                    }
+                }
+                .buttonStyle(GoldButtonStyle(filled: !draft.verification.isVerified))
+                .disabled(draft.photoNames.isEmpty)
+                .opacity(draft.photoNames.isEmpty ? 0.45 : 1)
+
+                Text(T("We only use the selfie to compare faces on your device. It is not shown on your profile.",
+                       "Solo usamos el selfie para comparar rostros en tu dispositivo. No se muestra en tu perfil."))
+                    .font(Velora.label(12, .regular))
+                    .foregroundStyle(Velora.textMuted)
+            }
         }
     }
 

@@ -24,9 +24,9 @@
 /* End PBXContainerItemProxy section */
 
 /* Begin PBXFileReference section */
-		8B6D07D3301F65FF005819A9 /* Velora.app */ = {isa = PBXFileReference; explicitFileType = wrapper.application; includeInIndex = 0; path = Velora.app; sourceTree = BUILT_PRODUCTS_DIR; };
-		8B6D07E2301F6601005819A9 /* VeloraTests.xctest */ = {isa = PBXFileReference; explicitFileType = wrapper.cfbundle; includeInIndex = 0; path = VeloraTests.xctest; sourceTree = BUILT_PRODUCTS_DIR; };
-		8B6D07EC301F6601005819A9 /* VeloraUITests.xctest */ = {isa = PBXFileReference; explicitFileType = wrapper.cfbundle; includeInIndex = 0; path = VeloraUITests.xctest; sourceTree = BUILT_PRODUCTS_DIR; };
+		3B34DD8B302912A700F953BB /* Velora.app */ = {isa = PBXFileReference; explicitFileType = wrapper.application; includeInIndex = 0; path = Velora.app; sourceTree = BUILT_PRODUCTS_DIR; };
+		3B34DD8C302912A700F953BB /* VeloraTests.xctest */ = {isa = PBXFileReference; explicitFileType = wrapper.cfbundle; includeInIndex = 0; path = VeloraTests.xctest; sourceTree = BUILT_PRODUCTS_DIR; };
+		3B34DD8D302912A700F953BB /* VeloraUITests.xctest */ = {isa = PBXFileReference; explicitFileType = wrapper.cfbundle; includeInIndex = 0; path = VeloraUITests.xctest; sourceTree = BUILT_PRODUCTS_DIR; };
 		8B6D080F301F685C005819A9 /* .gitignore */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = .gitignore; sourceTree = "<group>"; };
 		8B6D0810301F688F005819A9 /* rork.json */ = {isa = PBXFileReference; lastKnownFileType = text.json; path = rork.json; sourceTree = "<group>"; };
 /* End PBXFileReference section */
@@ -88,6 +88,9 @@
 				8B6D080B301F67AE005819A9 /* Xcodeproj */,
 				8B6D0800301F665B005819A9 /* Velora */,
 				8B6D080D301F67DE005819A9 /* VELORAUITests */,
+				3B34DD8B302912A700F953BB /* Velora.app */,
+				3B34DD8C302912A700F953BB /* VeloraTests.xctest */,
+				3B34DD8D302912A700F953BB /* VeloraUITests.xctest */,
 			);
 			sourceTree = "<group>";
 		};
@@ -113,7 +116,7 @@
 			packageProductDependencies = (
 			);
 			productName = Velora;
-			productReference = 8B6D07D3301F65FF005819A9 /* Velora.app */;
+			productReference = 3B34DD8B302912A700F953BB /* Velora.app */;
 			productType = "com.apple.product-type.application";
 		};
 		8B6D07E1301F6601005819A9 /* VeloraTests */ = {
@@ -136,7 +139,7 @@
 			packageProductDependencies = (
 			);
 			productName = VeloraTests;
-			productReference = 8B6D07E2301F6601005819A9 /* VeloraTests.xctest */;
+			productReference = 3B34DD8C302912A700F953BB /* VeloraTests.xctest */;
 			productType = "com.apple.product-type.bundle.unit-test";
 		};
 		8B6D07EB301F6601005819A9 /* VeloraUITests */ = {
@@ -159,7 +162,7 @@
 			packageProductDependencies = (
 			);
 			productName = VeloraUITests;
-			productReference = 8B6D07EC301F6601005819A9 /* VeloraUITests.xctest */;
+			productReference = 3B34DD8D302912A700F953BB /* VeloraUITests.xctest */;
 			productType = "com.apple.product-type.bundle.ui-testing";
 		};
 /* End PBXNativeTarget section */
@@ -400,6 +403,7 @@
 				DEVELOPMENT_TEAM = WPU3FUS3XU;
 				ENABLE_PREVIEWS = YES;
 				GENERATE_INFOPLIST_FILE = YES;
+				INFOPLIST_FILE = Info.plist;
 				INFOPLIST_KEY_NSCameraUsageDescription = "VELORA uses the camera for a live selfie so we can verify your profile photo is really you.";
 				INFOPLIST_KEY_NSPhotoLibraryUsageDescription = "Choose photos for your VELORA profile.";
 				INFOPLIST_KEY_UIApplicationSceneManifest_Generation = YES;
@@ -435,6 +439,7 @@
 				DEVELOPMENT_TEAM = WPU3FUS3XU;
 				ENABLE_PREVIEWS = YES;
 				GENERATE_INFOPLIST_FILE = YES;
+				INFOPLIST_FILE = Info.plist;
 				INFOPLIST_KEY_NSCameraUsageDescription = "VELORA uses the camera for a live selfie so we can verify your profile photo is really you.";
 				INFOPLIST_KEY_NSPhotoLibraryUsageDescription = "Choose photos for your VELORA profile.";
 				INFOPLIST_KEY_UIApplicationSceneManifest_Generation = YES;

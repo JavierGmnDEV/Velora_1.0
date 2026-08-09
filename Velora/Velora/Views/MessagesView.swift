@@ -10,6 +10,7 @@ import SwiftUI
 struct MessagesView: View {
     @Environment(AppState.self) private var state
     @State private var openMatchID: UUID?
+    @State private var profileMatch: Match?
 
     private var conversations: [Match] {
         state.matches
@@ -39,10 +40,26 @@ struct MessagesView: View {
                             .padding(.bottom, 6)
 
                         ForEach(conversations) { match in
-                            Button { openMatchID = match.id } label: {
-                                MatchRow(match: match)
+                            HStack(spacing: 0) {
+                                Button { profileMatch = match } label: {
+                                    SquareAvatarView(
+                                        profile: match.profile,
+                                        size: 58,
+                                        showStatusRing: false
+                                    )
+                                }
+                                .buttonStyle(PressableStyle())
+                                .padding(.leading, 14)
+
+                                Button { openMatchID = match.id } label: {
+                                    MatchRow(match: match, showsAvatar: false)
+                                }
+                                .buttonStyle(PressableStyle())
                             }
-                            .buttonStyle(PressableStyle())
+                            .background {
+                                RoundedRectangle(cornerRadius: 20, style: .continuous)
+                                    .fill(Velora.surfaceRaised.opacity(0.7))
+                            }
                             .padding(.horizontal, 20)
                         }
                     }
@@ -54,6 +71,17 @@ struct MessagesView: View {
         .navigationDestination(item: $openMatchID) { matchID in
             ChatView(matchID: matchID)
         }
+        .sheet(item: $profileMatch) { match in
+            MatchProfileView(match: match) {
+                profileMatch = nil
+                openMatchID = match.id
+            }
+        }
         .onAppear { state.evaluateMatchLifecycles() }
+        .task {
+            if !state.isUsingDemoData {
+                await state.refreshMatchesFromBackend()
+            }
+        }
     }
 }

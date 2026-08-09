@@ -19,22 +19,13 @@ struct EditProfileView: View {
                 VeloraBackdrop()
                 ScrollView {
                     VStack(alignment: .leading, spacing: 24) {
-                        LazyVGrid(columns: [GridItem(.adaptive(minimum: 100), spacing: 12)], spacing: 12) {
-                            ForEach(0..<3, id: \.self) { index in
-                                ZStack {
-                                    if draft.photoNames.indices.contains(index) {
-                                        ProfilePhotoView(profile: draft, photoIndex: index, cornerRadius: 16)
-                                    } else {
-                                        RoundedRectangle(cornerRadius: 16, style: .continuous)
-                                            .fill(Color.white.opacity(0.04))
-                                            .overlay {
-                                                Image(systemName: "plus")
-                                                    .foregroundStyle(Velora.textMuted)
-                                            }
-                                    }
-                                }
-                                .aspectRatio(3.0 / 4.0, contentMode: .fit)
-                            }
+                        VStack(alignment: .leading, spacing: 12) {
+                            SectionEyebrow(text: T("Photos", "Fotos"))
+                            Text(T("Cover first, then fill the next open slot. Use ⋯ to make another photo the cover.",
+                                   "Primero la portada; luego el siguiente hueco libre. Con ⋯ puedes poner otra foto como portada."))
+                                .font(Velora.label(12, .regular))
+                                .foregroundStyle(Velora.textMuted)
+                            ProfilePhotoGrid(photoNames: $draft.photoNames)
                         }
 
                         VeloraField(title: T("Display name", "Nombre visible"),
@@ -125,14 +116,25 @@ struct EditProfileView: View {
                         .foregroundStyle(Velora.textSecondary)
                 }
                 ToolbarItem(placement: .confirmationAction) {
-                    Button(T("Save", "Guardar")) {
-                        state.profile = draft
-                        state.preferences.goals = draft.goals
-                        state.rebuildDeck()
-                        dismiss()
+                    if state.isSyncing {
+                        ProgressView().tint(Velora.gold)
+                    } else {
+                        Button(T("Save", "Guardar")) {
+                            Task {
+                                state.preferences.goals = draft.goals
+                                await state.syncProfileToBackend(draft)
+                                if let err = state.syncError {
+                                    // Keep sheet open so the user sees failure via sync if needed;
+                                    // still dismiss after attempt — error lives on AppState.
+                                    _ = err
+                                }
+                                state.rebuildDeck()
+                                dismiss()
+                            }
+                        }
+                        .foregroundStyle(Velora.gold)
+                        .fontWeight(.semibold)
                     }
-                    .foregroundStyle(Velora.gold)
-                    .fontWeight(.semibold)
                 }
             }
             .toolbarBackground(Velora.ink, for: .navigationBar)

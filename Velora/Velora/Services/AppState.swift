@@ -22,7 +22,7 @@ final class AppState {
     // MARK: Services
     let auth = AuthService()
     let purchases = PurchaseService()
-    let directory: DirectoryService
+    private(set) var directory: DirectoryService
 
     // MARK: Persisted user state
     var profile: Profile {
@@ -50,6 +50,16 @@ final class AppState {
     private(set) var blockedProfileIDs: Set<UUID> = []
     private(set) var reports: [SafetyReport] = []
     private(set) var lastFilterSummary: FilterSummary = .init(total: 0, shown: 0, reasons: [:])
+    var authError: String?
+    var isAuthenticating: Bool = false
+    var syncError: String?
+    var isSyncing: Bool = false
+    /// Bumps when auth session changes so root UI always refreshes.
+    private(set) var sessionTick: Int = 0
+
+    func noteSessionChanged() {
+        sessionTick += 1
+    }
 
     /// Newest match to celebrate with the "It's a match" overlay.
     var pendingMatchCelebration: Match?
@@ -72,8 +82,15 @@ final class AppState {
 
     // MARK: Init
 
-    init(directory: DirectoryService = SampleDirectory()) {
-        self.directory = directory
+    init(directory: DirectoryService? = nil) {
+        // Con token → backend live; sin token → demo local.
+        if let directory {
+            self.directory = directory
+        } else if AuthTokenStore.accessToken != nil {
+            self.directory = RemoteDirectory()
+        } else {
+            self.directory = SampleDirectory()
+        }
         let cache = PersistedState.load()
         self.profile = cache?.profile ?? Profile()
         self.preferences = cache?.preferences ?? DiscoveryPreferences()
@@ -92,9 +109,262 @@ final class AppState {
         purchases.startTrialIfNeeded()
         await purchases.loadProducts()
         await purchases.refreshEntitlements()
-        candidates = (try? await directory.candidates()) ?? []
-        rebuildDeck()
+        await refreshDirectory()
         evaluateMatchLifecycles()
+    }
+
+    /// Switch discovery source after a successful backend login.
+    func useBackendDirectory() {
+        directory = RemoteDirectory()
+    }
+
+    func refreshDirectory() async {
+        do {
+            candidates = try await directory.candidates()
+            syncError = nil
+        } catch {
+            candidates = []
+            syncError = error.localizedDescription
+        }
+        rebuildDeck()
+    }
+
+    func signInWithDevBackend(deviceId: String? = nil, email: String? = nil) async {
+        isAuthenticating = true
+        authError = nil
+        defer { isAuthenticating = false }
+        do {
+            _ = try await auth.signInWithDevBackend(deviceId: deviceId, email: email)
+            useBackendDirectory()
+            // Tras --reset en el server, el cache local de seen/likes deja el feed vacío.
+            seenProfileIDs.removeAll()
+            likedProfileIDs.removeAll()
+            matches = []
+            if deviceId == VeloraConfig.testerDeviceId || email == VeloraConfig.testerEmail {
+                hasCompletedOnboarding = true
+                profile.displayName = "Javier"
+                profile.gender = .man
+                profile.bio = profile.bio.isEmpty ? "Tester principal de Velora." : profile.bio
+                profile.cityLabel = profile.cityLabel.isEmpty ? "Miami" : profile.cityLabel
+            }
+            if let ent = try? await VeloraApiClient.fetchEntitlement(), ent.hasAccess {
+                purchases.startTrialIfNeeded()
+            } else {
+                _ = try? await VeloraApiClient.startTrial()
+                purchases.startTrialIfNeeded()
+            }
+            await refreshDirectory()
+            await refreshMatchesFromBackend()
+            sessionTick += 1
+            persist()
+        } catch {
+            authError = error.localizedDescription
+        }
+    }
+
+    func signInAsTesterJavier() async {
+        await signInWithDevBackend(
+            deviceId: VeloraConfig.testerDeviceId,
+            email: VeloraConfig.testerEmail
+        )
+    }
+
+    /// Create account with email/password, then attach the same identity on the backend.
+    func registerWithEmail(email: String, password: String) async throws {
+        isAuthenticating = true
+        authError = nil
+        defer { isAuthenticating = false }
+
+        _ = try auth.signUp(email: email, password: password)
+        purchases.startTrialIfNeeded()
+        sessionTick += 1
+        SafetyLog.shared.record(.signIn, detail: "provider=email-signup")
+
+        let normalized = email.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        await attachBackendSession(email: normalized)
+    }
+
+    /// Sign in with email/password and reconnect to the backend user for that email.
+    func signInWithEmail(email: String, password: String) async throws {
+        isAuthenticating = true
+        authError = nil
+        defer { isAuthenticating = false }
+
+        _ = try auth.signIn(email: email, password: password)
+        purchases.startTrialIfNeeded()
+        sessionTick += 1
+        SafetyLog.shared.record(.signIn, detail: "provider=email")
+
+        let normalized = email.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        await attachBackendSession(email: normalized)
+    }
+
+    private func attachBackendSession(email: String) async {
+        let deviceId = AuthService.backendDeviceId(forEmail: email)
+        do {
+            _ = try await auth.signInWithDevBackend(deviceId: deviceId, email: email)
+            useBackendDirectory()
+            sessionTick += 1
+            if let ent = try? await VeloraApiClient.fetchEntitlement(), ent.hasAccess {
+                purchases.startTrialIfNeeded()
+            } else {
+                _ = try? await VeloraApiClient.startTrial()
+                purchases.startTrialIfNeeded()
+            }
+            await refreshDirectory()
+            await refreshMatchesFromBackend()
+            persist()
+        } catch {
+            // Cuenta local ya válida; el API puede estar caído.
+            syncError = error.localizedDescription
+            directory = SampleDirectory()
+            persist()
+        }
+    }
+
+    /// Push onboarding profile + photos + prefs + location to the server, then unlock the app.
+    func completeOnboardingToBackend(profile: Profile, preferences: DiscoveryPreferences) async throws {
+        guard AuthTokenStore.accessToken != nil else {
+            // Sin token: solo local (no debería pasar si el registro enlazó el API).
+            self.profile = profile
+            self.preferences = preferences
+            hasCompletedOnboarding = true
+            rebuildDeck()
+            persist()
+            return
+        }
+
+        isSyncing = true
+        syncError = nil
+        defer { isSyncing = false }
+
+        let formatter = DateFormatter()
+        formatter.calendar = Calendar(identifier: .gregorian)
+        formatter.locale = Locale(identifier: "en_US_POSIX")
+        formatter.timeZone = TimeZone(secondsFromGMT: 0)
+        formatter.dateFormat = "yyyy-MM-dd"
+        let birthStr = formatter.string(from: profile.birthDate)
+
+        try await VeloraApiClient.putProfile(
+            displayName: profile.displayName,
+            birthDate: birthStr,
+            gender: profile.gender.apiValue,
+            bio: profile.bio,
+            cityDisplay: profile.cityLabel.isEmpty ? "Miami" : profile.cityLabel,
+            heightCm: 170,
+            lookingFor: profile.goals.apiLookingFor,
+            religion: "prefer_not_to_say",
+            interests: profile.interests.map(\.localizedName)
+        )
+
+        let jpegs: [Data] = profile.photoNames.compactMap { id in
+            ProfilePhotoStore.load(id)?.jpegData(compressionQuality: 0.85)
+        }
+        if !jpegs.isEmpty {
+            try await VeloraApiClient.uploadPhotos(jpegDataList: jpegs)
+        }
+
+        // Misma zona que los bots de prueba (Miami).
+        try await VeloraApiClient.putLocation(lat: 25.7617, lon: -80.1918, accuracyM: 50)
+
+        try await VeloraApiClient.putPreferences(
+            interestedIn: preferences.interestedIn.map(\.apiValue),
+            minAge: preferences.minAge,
+            maxAge: preferences.maxAge,
+            maxDistanceKm: max(1, preferences.maxDistanceKm),
+            lookingFor: preferences.goals.apiLookingFor,
+            verifiedOnly: false,
+            appleOnly: false,
+            dealbreakers: [:]
+        )
+
+        try await VeloraApiClient.completeProfile()
+
+        do {
+            let ent = try await VeloraApiClient.fetchEntitlement()
+            if !ent.hasAccess {
+                _ = try await VeloraApiClient.startTrial()
+            }
+        } catch {
+            _ = try? await VeloraApiClient.startTrial()
+        }
+
+        self.profile = profile
+        self.preferences = preferences
+        hasCompletedOnboarding = true
+        useBackendDirectory()
+        persist()
+        await refreshDirectory()
+        await refreshMatchesFromBackend()
+    }
+
+    func syncProfileToBackend(_ profile: Profile) async {
+        guard AuthTokenStore.accessToken != nil else {
+            self.profile = profile
+            persist()
+            return
+        }
+        isSyncing = true
+        syncError = nil
+        defer { isSyncing = false }
+        do {
+            let formatter = DateFormatter()
+            formatter.calendar = Calendar(identifier: .gregorian)
+            formatter.locale = Locale(identifier: "en_US_POSIX")
+            formatter.timeZone = TimeZone(secondsFromGMT: 0)
+            formatter.dateFormat = "yyyy-MM-dd"
+            try await VeloraApiClient.putProfile(
+                displayName: profile.displayName,
+                birthDate: formatter.string(from: profile.birthDate),
+                gender: profile.gender.apiValue,
+                bio: profile.bio,
+                cityDisplay: profile.cityLabel,
+                heightCm: 170,
+                lookingFor: profile.goals.apiLookingFor,
+                religion: "prefer_not_to_say",
+                interests: profile.interests.map(\.localizedName)
+            )
+            let jpegs: [Data] = profile.photoNames.compactMap { id in
+                ProfilePhotoStore.load(id)?.jpegData(compressionQuality: 0.85)
+            }
+            if !jpegs.isEmpty {
+                try await VeloraApiClient.uploadPhotos(jpegDataList: jpegs)
+            }
+            self.profile = profile
+            persist()
+        } catch {
+            syncError = error.localizedDescription
+        }
+    }
+
+    func syncPreferencesToBackend(_ preferences: DiscoveryPreferences) async {
+        guard AuthTokenStore.accessToken != nil else {
+            self.preferences = preferences
+            persist()
+            rebuildDeck()
+            return
+        }
+        isSyncing = true
+        syncError = nil
+        defer { isSyncing = false }
+        do {
+            try await VeloraApiClient.putPreferences(
+                interestedIn: preferences.interestedIn.map(\.apiValue),
+                minAge: preferences.minAge,
+                maxAge: preferences.maxAge,
+                maxDistanceKm: max(1, preferences.maxDistanceKm),
+                lookingFor: preferences.goals.apiLookingFor,
+                verifiedOnly: false,
+                appleOnly: false,
+                dealbreakers: [:]
+            )
+            self.preferences = preferences
+            persist()
+            rebuildDeck()
+            await refreshDirectory()
+        } catch {
+            syncError = error.localizedDescription
+        }
     }
 
     // MARK: Discovery
@@ -113,6 +383,19 @@ final class AppState {
                 reasons[CompatibilityEngine.Rejection.alreadySeen.rawValue, default: 0] += 1
                 continue
             }
+
+            // Backend feed already applied prefs/geo — don't re-filter locally or Sofía/Camila desaparecen.
+            if directory.isLive {
+                let result = CompatibilityEngine.score(
+                    viewer: profile,
+                    viewerPreferences: preferences,
+                    candidate: candidate.profile,
+                    candidatePreferences: candidate.preferences
+                )
+                scored.append(ScoredCandidate(candidate: candidate, result: result))
+                continue
+            }
+
             if let rejection = CompatibilityEngine.rejectionReason(
                 viewer: profile,
                 viewerPreferences: preferences,
@@ -149,6 +432,15 @@ final class AppState {
         seenProfileIDs.insert(scored.profile.id)
         deck.removeAll { $0.id == scored.id }
         persist()
+        if directory.isLive {
+            Task {
+                do {
+                    _ = try await VeloraApiClient.swipe(targetUserId: scored.profile.id, action: "pass")
+                } catch {
+                    syncError = error.localizedDescription
+                }
+            }
+        }
     }
 
     func like(_ scored: ScoredCandidate) {
@@ -156,8 +448,13 @@ final class AppState {
         likedProfileIDs.insert(scored.profile.id)
         deck.removeAll { $0.id == scored.id }
 
+        if directory.isLive {
+            persist()
+            Task { await likeOnBackend(scored) }
+            return
+        }
+
         // Demo reciprocity: high-affinity people like you back immediately.
-        // With a backend, the match is created server-side on mutual interest.
         if scored.result.overall >= 60 {
             let match = Match(
                 profile: scored.profile,
@@ -168,6 +465,26 @@ final class AppState {
             pendingMatchCelebration = match
         }
         persist()
+    }
+
+    private func likeOnBackend(_ scored: ScoredCandidate) async {
+        do {
+            let result = try await VeloraApiClient.swipe(targetUserId: scored.profile.id, action: "like")
+            if result.matchCreated {
+                let match = Match(
+                    id: UUID(uuidString: result.matchId ?? "") ?? UUID(),
+                    profile: scored.profile,
+                    createdAt: ServerClock.shared.now,
+                    compatibility: scored.result,
+                    conversationId: UUID(uuidString: result.conversationId ?? "")
+                )
+                matches.insert(match, at: 0)
+                pendingMatchCelebration = match
+                persist()
+            }
+        } catch {
+            syncError = error.localizedDescription
+        }
     }
 
     func resetSeenProfiles() {
@@ -221,7 +538,53 @@ final class AppState {
         match.stageDeadline = nil
         matches[index] = match
         persist()
+
+        if directory.isLive, let conversationId = match.conversationId {
+            let body = text.trimmingCharacters(in: .whitespacesAndNewlines)
+            let matchId = match.id
+            Task {
+                do {
+                    _ = try await VeloraApiClient.sendMessage(conversationId: conversationId, body: body)
+                    // Dar tiempo a Sofía (bot) a responder y traer el hilo.
+                    try? await Task.sleep(nanoseconds: 1_500_000_000)
+                    await refreshConversationFromBackend(matchId: matchId)
+                } catch {
+                    syncError = error.localizedDescription
+                }
+            }
+        }
         return .sent
+    }
+
+    func refreshConversationFromBackend(matchId: UUID) async {
+        guard directory.isLive,
+              let index = matches.firstIndex(where: { $0.id == matchId }),
+              let conversationId = matches[index].conversationId
+        else { return }
+
+        do {
+            let remote = try await VeloraApiClient.fetchMessages(conversationId: conversationId)
+            let me = AuthTokenStore.backendUserId?.lowercased()
+            let mapped = remote
+                .sorted { ($0.sequenceNumber ?? 0) < ($1.sequenceNumber ?? 0) }
+                .map { dto -> Message in
+                    let sender: Message.Sender =
+                        dto.senderUserId.lowercased() == me ? .me : .them
+                    return Message(
+                        id: UUID(uuidString: dto.id) ?? UUID(),
+                        sender: sender,
+                        text: dto.body,
+                        sentAt: ISO8601DateFormatter().date(from: dto.createdAt ?? "") ?? ServerClock.shared.now
+                    )
+                }
+            matches[index].messages = mapped
+            persist()
+            syncError = nil
+        } catch {
+            // Si Camila ya hizo unmatch, el match puede haber desaparecido.
+            await refreshMatchesFromBackend()
+            syncError = error.localizedDescription
+        }
     }
 
     /// Demo-only helper that simulates the other person answering, so the
@@ -385,6 +748,9 @@ final class AppState {
         end(&match, reason: .unmatched)
         matches[index] = match
         persist()
+        if directory.isLive {
+            Task { try? await VeloraApiClient.unmatch(matchId: matchID) }
+        }
     }
 
     func removeEndedMatch(_ matchID: UUID) {
@@ -431,6 +797,9 @@ final class AppState {
         }
         SafetyLog.shared.record(.userBlocked)
         persist()
+        if directory.isLive {
+            Task { try? await VeloraApiClient.blockUser(userId: profileID) }
+        }
     }
 
     func report(profileID: UUID, reason: ReportReason, note: String) {
@@ -444,8 +813,53 @@ final class AppState {
 
     // MARK: Account
 
+    func refreshMatchesFromBackend() async {
+        guard directory.isLive else { return }
+        do {
+            let remoteMatches = try await VeloraApiClient.fetchMatches()
+            let me = AuthTokenStore.backendUserId?.lowercased()
+            var built: [Match] = []
+            for item in remoteMatches {
+                let conversationId = UUID(uuidString: item.conversationId)
+                var match = Match(
+                    id: UUID(uuidString: item.matchId) ?? UUID(),
+                    profile: item.otherUser.toProfile(),
+                    createdAt: ISO8601DateFormatter().date(from: item.matchedAt ?? "") ?? ServerClock.shared.now,
+                    conversationId: conversationId
+                )
+                if let conversationId {
+                    let messages = (try? await VeloraApiClient.fetchMessages(conversationId: conversationId)) ?? []
+                    match.messages = messages
+                        .sorted { ($0.sequenceNumber ?? 0) < ($1.sequenceNumber ?? 0) }
+                        .map { dto in
+                            let sender: Message.Sender = {
+                                if dto.senderUserId.lowercased() == me { return .me }
+                                return .them
+                            }()
+                            return Message(
+                                id: UUID(uuidString: dto.id) ?? UUID(),
+                                sender: sender,
+                                text: dto.body,
+                                sentAt: ISO8601DateFormatter().date(from: dto.createdAt ?? "") ?? ServerClock.shared.now
+                            )
+                        }
+                }
+                built.append(match)
+            }
+            matches = built
+            syncError = nil
+            persist()
+        } catch {
+            syncError = error.localizedDescription
+        }
+    }
+
     func signOut() {
         auth.signOut()
+        directory = SampleDirectory()
+        syncError = nil
+        authError = nil
+        sessionTick += 1
         SafetyLog.shared.record(.signOut)
     }
 

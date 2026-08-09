@@ -40,6 +40,11 @@ struct DiscoverView: View {
         .sheet(isPresented: $showFilters) {
             FiltersSheet()
         }
+        .task {
+            if !state.isUsingDemoData {
+                await state.refreshDirectory()
+            }
+        }
     }
 
     // MARK: Header
@@ -207,16 +212,23 @@ struct DiscoverView: View {
     }
 
     private var emptyState: some View {
-        EmptyStateView(
-            symbol: "sparkles",
-            title: T("You've seen everyone nearby", "Ya viste a todas las personas cercanas"),
-            message: state.lastFilterSummary.reasons.isEmpty
-                ? T("New people appear as they join VELORA in your area.",
-                    "Aparecerán nuevas personas a medida que se unan a VELORA en tu zona.")
-                : filterExplanation,
-            actionTitle: T("Adjust my filters", "Ajustar mis filtros")
-        ) {
-            showFilters = true
+        VStack(spacing: 16) {
+            if let syncError = state.syncError, !syncError.isEmpty {
+                MessageBanner(text: syncError, tone: .error)
+                    .padding(.horizontal, 24)
+            }
+            EmptyStateView(
+                symbol: "sparkles",
+                title: T("You've seen everyone nearby", "Ya viste a todas las personas cercanas"),
+                message: state.lastFilterSummary.reasons.isEmpty
+                    ? T("New people appear as they join VELORA in your area.",
+                        "Aparecerán nuevas personas a medida que se unan a VELORA en tu zona.")
+                    : filterExplanation,
+                actionTitle: T("Reset seen & refresh", "Reiniciar vistas y refrescar")
+            ) {
+                state.resetSeenProfiles()
+                Task { await state.refreshDirectory() }
+            }
         }
     }
 
@@ -383,11 +395,14 @@ struct FiltersSheet: View {
                 }
                 ToolbarItem(placement: .confirmationAction) {
                     Button(T("Apply", "Aplicar")) {
-                        state.preferences = draft
-                        dismiss()
+                        Task {
+                            await state.syncPreferencesToBackend(draft)
+                            dismiss()
+                        }
                     }
                     .foregroundStyle(Velora.gold)
                     .fontWeight(.semibold)
+                    .disabled(state.isSyncing)
                 }
             }
             .toolbarBackground(Velora.ink, for: .navigationBar)

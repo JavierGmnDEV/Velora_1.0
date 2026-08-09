@@ -68,6 +68,9 @@ struct Match: Identifiable, Codable, Equatable, Sendable {
     var compatibility: CompatibilityResult?
     /// True once we've notified the silent person after 5 unanswered opening messages.
     var openingReminderSent: Bool = false
+    /// Backend conversation id (nil in pure local demo mode).
+    var conversationId: UUID?
+
 
     // MARK: Opening-message rule (max 5 unanswered messages per side)
 

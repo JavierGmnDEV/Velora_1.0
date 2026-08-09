@@ -22,6 +22,7 @@ import Security
 nonisolated enum AuthError: LocalizedError, Sendable {
     case invalidEmail
     case weakPassword
+    case emailTaken
     case unknownAccount
     case wrongCredentials
     case lockedOut(until: Date)
@@ -35,6 +36,8 @@ nonisolated enum AuthError: LocalizedError, Sendable {
             return T("Enter a valid email address.", "Introduce un correo electrónico válido.")
         case .weakPassword:
             return T("Use at least 8 characters, with a number.", "Usa al menos 8 caracteres e incluye un número.")
+        case .emailTaken:
+            return T("That email is already registered. Try signing in.", "Ese correo ya está registrado. Prueba a iniciar sesión.")
         case .unknownAccount:
             return T("We couldn't find an account with that email.", "No encontramos una cuenta con ese correo.")
         case .wrongCredentials:
@@ -81,16 +84,23 @@ final class AuthService {
     // MARK: Email + password
 
     func signUp(email: String, password: String) throws -> AuthSession {
-        let normalized = email.trimmingCharacters(in: .whitespaces).lowercased()
+        let normalized = email.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
         guard Self.isValidEmail(normalized) else { throw AuthError.invalidEmail }
         guard Self.isStrongEnough(password) else { throw AuthError.weakPassword }
 
         var accounts = storedAccounts()
+        if accounts[normalized] != nil { throw AuthError.emailTaken }
         accounts[normalized] = Self.verifier(for: password, salt: KeychainBox.salt())
         persist(accounts)
 
+        let userID = storedUserID(for: normalized) ?? {
+            let id = UUID().uuidString
+            saveUserID(id, for: normalized)
+            return id
+        }()
+
         let session = AuthSession(
-            userID: UUID().uuidString, email: normalized,
+            userID: userID, email: normalized,
             displayName: nil, provider: .email, createdAt: Date()
         )
         activate(session)
@@ -99,7 +109,7 @@ final class AuthService {
 
     func signIn(email: String, password: String) throws -> AuthSession {
         try assertNotLockedOut()
-        let normalized = email.trimmingCharacters(in: .whitespaces).lowercased()
+        let normalized = email.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
         guard let stored = storedAccounts()[normalized] else {
             registerFailure()
             throw AuthError.unknownAccount
@@ -110,12 +120,20 @@ final class AuthService {
         }
         failedAttempts = 0
         lockoutUntil = nil
+        let userID = storedUserID(for: normalized) ?? UUID().uuidString
+        saveUserID(userID, for: normalized)
         let session = AuthSession(
-            userID: UUID().uuidString, email: normalized,
+            userID: userID, email: normalized,
             displayName: nil, provider: .email, createdAt: Date()
         )
         activate(session)
         return session
+    }
+
+    /// Stable device id so the same email maps to the same backend user.
+    static func backendDeviceId(forEmail email: String) -> String {
+        let normalized = email.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        return "velora-email-\(normalized)"
     }
 
     /// Account recovery. A real deployment sends a signed, single-use link from
@@ -170,11 +188,49 @@ final class AuthService {
         return session
     }
 
+    /// Dev login against the real backend (`POST /v1/auth/dev`).
+    @discardableResult
+    func signInWithDevBackend(
+        deviceId: String? = nil,
+        email: String? = nil
+    ) async throws -> AuthSession {
+        let did = deviceId ?? AuthTokenStore.stableDeviceId
+        let mail = email ?? "demo-\(did.prefix(8))@velora.local"
+        let auth = try await VeloraApiClient.devLogin(deviceId: did, email: mail)
+        AuthTokenStore.save(
+            accessToken: auth.accessToken,
+            refreshToken: auth.refreshToken,
+            userId: auth.user.id
+        )
+        let session = AuthSession(
+            userID: auth.user.id,
+            email: auth.user.email ?? mail,
+            displayName: nil,
+            provider: .email,
+            createdAt: Date()
+        )
+        activate(session)
+        return session
+    }
+
+    @discardableResult
+    func signInAsTesterJavier() async throws -> AuthSession {
+        try await signInWithDevBackend(
+            deviceId: VeloraConfig.testerDeviceId,
+            email: VeloraConfig.testerEmail
+        )
+    }
+
     // MARK: Session
 
     func signOut() {
+        let token = AuthTokenStore.accessToken
         session = nil
         UserDefaults.standard.removeObject(forKey: Self.sessionKey)
+        AuthTokenStore.clear()
+        if let token {
+            Task { try? await VeloraApiClient.logout(accessToken: token) }
+        }
     }
 
     /// Full account deletion, performed from inside the app (App Store requirement).
@@ -215,6 +271,19 @@ final class AuthService {
 
     private func persist(_ accounts: [String: String]) {
         UserDefaults.standard.set(accounts, forKey: Self.accountsKey)
+    }
+
+    private static let userIdsKey = "velora.accountUserIds"
+
+    private func storedUserID(for email: String) -> String? {
+        let map = UserDefaults.standard.dictionary(forKey: Self.userIdsKey) as? [String: String]
+        return map?[email]
+    }
+
+    private func saveUserID(_ id: String, for email: String) {
+        var map = (UserDefaults.standard.dictionary(forKey: Self.userIdsKey) as? [String: String]) ?? [:]
+        map[email] = id
+        UserDefaults.standard.set(map, forKey: Self.userIdsKey)
     }
 
     private static func verifier(for password: String, salt: String) -> String {

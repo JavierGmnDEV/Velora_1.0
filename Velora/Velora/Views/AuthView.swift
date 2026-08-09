@@ -38,6 +38,7 @@ struct AuthView: View {
     @State private var password: String = ""
     @State private var errorMessage: String?
     @State private var infoMessage: String?
+    @State private var isSubmitting: Bool = false
 
     var body: some View {
         ZStack {
@@ -53,7 +54,7 @@ struct AuthView: View {
                             text: $email,
                             symbol: "envelope",
                             keyboard: .emailAddress,
-                            contentType: .username
+                            contentType: .emailAddress
                         )
                         if mode != .recover {
                             VeloraField(
@@ -80,8 +81,18 @@ struct AuthView: View {
                         MessageBanner(text: infoMessage, tone: .info)
                     }
 
-                    Button(mode.actionTitle) { submit() }
-                        .buttonStyle(GoldButtonStyle())
+                    Button {
+                        submit()
+                    } label: {
+                        if isSubmitting || state.isAuthenticating {
+                            ProgressView().tint(Velora.inkDeep)
+                                .frame(maxWidth: .infinity, minHeight: 54)
+                        } else {
+                            Text(mode.actionTitle)
+                        }
+                    }
+                    .buttonStyle(GoldButtonStyle())
+                    .disabled(isSubmitting || state.isAuthenticating)
 
                     if mode != .recover {
                         dividerRow
@@ -100,6 +111,36 @@ struct AuthView: View {
                             finishAppleFallback()
                         }
                         .buttonStyle(GoldButtonStyle(filled: false))
+                        #endif
+
+                        #if DEBUG
+                        Button {
+                            Task {
+                                await state.signInAsTesterJavier()
+                                if state.authError == nil { dismiss() }
+                                else { errorMessage = state.authError }
+                            }
+                        } label: {
+                            if state.isAuthenticating {
+                                ProgressView().tint(Velora.gold)
+                            } else {
+                                Text("Entrar como Javier (backend)")
+                            }
+                        }
+                        .buttonStyle(GoldButtonStyle(filled: false))
+                        .disabled(state.isAuthenticating)
+
+                        Button {
+                            Task {
+                                await state.signInWithDevBackend()
+                                if state.authError == nil { dismiss() }
+                                else { errorMessage = state.authError }
+                            }
+                        } label: {
+                            Text(T("Continue with backend", "Continuar con backend"))
+                        }
+                        .buttonStyle(QuietButtonStyle())
+                        .disabled(state.isAuthenticating)
                         #endif
                     }
 
@@ -173,26 +214,39 @@ struct AuthView: View {
     private func submit() {
         errorMessage = nil
         infoMessage = nil
-        do {
-            switch mode {
-            case .signUp:
-                _ = try state.auth.signUp(email: email, password: password)
-                state.purchases.startTrialIfNeeded()
-                SafetyLog.shared.record(.signIn, detail: "provider=email")
-                dismiss()
-            case .signIn:
-                _ = try state.auth.signIn(email: email, password: password)
-                SafetyLog.shared.record(.signIn, detail: "provider=email")
-                dismiss()
-            case .recover:
+        switch mode {
+        case .signUp:
+            Task {
+                isSubmitting = true
+                defer { isSubmitting = false }
+                do {
+                    try await state.registerWithEmail(email: email, password: password)
+                    dismiss()
+                } catch {
+                    errorMessage = error.localizedDescription
+                }
+            }
+        case .signIn:
+            Task {
+                isSubmitting = true
+                defer { isSubmitting = false }
+                do {
+                    try await state.signInWithEmail(email: email, password: password)
+                    dismiss()
+                } catch {
+                    errorMessage = error.localizedDescription
+                }
+            }
+        case .recover:
+            do {
                 try state.auth.requestRecovery(email: email)
                 infoMessage = T(
                     "If that email is registered, a recovery link is on its way.",
                     "Si ese correo está registrado, te enviaremos un enlace de recuperación."
                 )
+            } catch {
+                errorMessage = error.localizedDescription
             }
-        } catch {
-            errorMessage = error.localizedDescription
         }
     }
 
@@ -200,14 +254,13 @@ struct AuthView: View {
         do {
             _ = try state.auth.completeAppleSignIn(result)
             state.purchases.startTrialIfNeeded()
+            state.noteSessionChanged()
             SafetyLog.shared.record(.signIn, detail: "provider=apple")
             dismiss()
         } catch AuthError.cancelled {
             errorMessage = nil
         } catch {
             #if targetEnvironment(simulator)
-            // On Simulator the capability is often missing from the App ID —
-            // continue with a local Apple session so development is unblocked.
             finishAppleFallback()
             #else
             errorMessage = error.localizedDescription
@@ -219,6 +272,7 @@ struct AuthView: View {
         errorMessage = nil
         _ = state.auth.signInWithAppleFallback()
         state.purchases.startTrialIfNeeded()
+        state.noteSessionChanged()
         SafetyLog.shared.record(.signIn, detail: "provider=apple-fallback")
         dismiss()
     }
