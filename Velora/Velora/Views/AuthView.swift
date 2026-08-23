@@ -107,6 +107,11 @@ struct AuthView: View {
             .scrollDismissesKeyboard(.interactively)
         }
         .preferredColorScheme(.dark)
+        .overlay(alignment: .topLeading) {
+            backToStartToolbarButton
+                .padding(.leading, 18)
+                .padding(.top, 18)
+        }
         .overlay(alignment: .topTrailing) {
             Button {
                 dismiss()
@@ -248,6 +253,21 @@ struct AuthView: View {
         .buttonStyle(QuietButtonStyle())
         .frame(maxWidth: .infinity)
         .padding(.top, 6)
+    }
+
+    private var backToStartToolbarButton: some View {
+        Button {
+            dismiss()
+        } label: {
+            Label(T("Back to start", "Ir al inicio"), systemImage: "house")
+                .font(Velora.label(14, .semibold))
+                .foregroundStyle(Velora.gold)
+                .padding(.horizontal, 14)
+                .padding(.vertical, 10)
+                .background(Capsule().fill(Color.white.opacity(0.08)))
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel(T("Back to start", "Ir al inicio"))
     }
 
     private func switchTo(_ newMode: Mode) {

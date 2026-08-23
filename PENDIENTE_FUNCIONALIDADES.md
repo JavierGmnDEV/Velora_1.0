@@ -17,7 +17,7 @@ Inventario del frontend iOS (`Velora1.0/Velora_1.0/Velora/`) frente a lo que ya 
 - Edit profile → sync perfil + fotos + **altura / religión**
 - Preferencias de discovery (verifiedOnly / appleOnly / dealbreakers) → API
 - **Ocupación** sync (`occupation` + `show_occupation` en profile; V014)
-- Feed / swipes / matches / chat (poll + **inbox** `GET /v1/conversations`)
+- Feed / swipes / matches / chat (**WebSocket** realtime + **inbox** `GET /v1/conversations`)
 - Block / unmatch
 - **Entitlement server** gobierna el paywall (`GET /v1/billing/entitlement` + trial + `app-store/verify`)
 - **Push token** register/unregister — requiere `.p8` en server y dispositivo real
@@ -67,7 +67,8 @@ Redeploy del server (V013 + V014): [`PASOS_REDEPLOY_SERVER.md`](PASOS_REDEPLOY_S
 
 ### P2 / P3
 
-- WebSocket chat, match lifecycle server, zodiaco sync, etc.
+- [x] WebSocket chat (`/v1/ws` + `VeloraRealtimeService`)
+- match lifecycle server, zodiaco sync, etc.
 
 ---
 

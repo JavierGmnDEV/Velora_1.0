@@ -77,13 +77,29 @@ struct OnboardingView: View {
     private var progressBar: some View {
         VStack(alignment: .leading, spacing: 10) {
             HStack {
-                SectionEyebrow(text: T("Step \(step + 1) of \(totalSteps)", "Paso \(step + 1) de \(totalSteps)"))
+                Button {
+                    state.signOut()
+                } label: {
+                    Label(T("Back to start", "Ir al inicio"), systemImage: "house")
+                        .font(Velora.label(14, .semibold))
+                        .foregroundStyle(Velora.gold)
+                        .padding(.horizontal, 14)
+                        .padding(.vertical, 10)
+                        .background(Capsule().fill(Color.white.opacity(0.08)))
+                }
+                .buttonStyle(.plain)
+                .disabled(isFinishing || state.isSyncing)
+                .accessibilityLabel(T("Back to start", "Ir al inicio"))
+
                 Spacer()
+
                 Text("VELORA")
                     .font(Velora.display(14))
                     .tracking(4)
                     .foregroundStyle(Velora.gold.opacity(0.6))
             }
+
+            SectionEyebrow(text: T("Step \(step + 1) of \(totalSteps)", "Paso \(step + 1) de \(totalSteps)"))
             GeometryReader { geometry in
                 ZStack(alignment: .leading) {
                     Capsule().fill(Color.white.opacity(0.08))
