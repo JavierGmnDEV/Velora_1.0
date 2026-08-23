@@ -224,7 +224,7 @@ struct MatchRow: View {
                         .foregroundStyle(Velora.textMuted)
                 }
 
-                Text(match.messages.last?.text ?? T("Say something first", "Escribe algo primero"))
+                Text(match.messages.last?.previewText ?? match.lastMessagePreview ?? T("Say something first", "Escribe algo primero"))
                     .font(Velora.label(13, .regular))
                     .foregroundStyle(Velora.textSecondary)
                     .lineLimit(1)

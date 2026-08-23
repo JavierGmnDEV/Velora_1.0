@@ -12,12 +12,42 @@ import Foundation
 
 struct Message: Identifiable, Codable, Equatable, Sendable {
     enum Sender: String, Codable, Sendable { case me, them, system }
+    enum Kind: String, Codable, Sendable { case text, image }
+    enum DeliveryStatus: String, Codable, Sendable {
+        case pending
+        case sent
+        case failed
+    }
 
     var id: UUID = UUID()
+    var clientMessageId: UUID?
     var sender: Sender
     var text: String
     var sentAt: Date
     var readAt: Date?
+    var kind: Kind = .text
+    var attachmentId: UUID?
+    var viewOnce: Bool = false
+    var viewedAt: Date?
+    var deliveryStatus: DeliveryStatus = .sent
+    var sequenceNumber: Int?
+
+    var isImage: Bool { kind == .image }
+    var isViewOnceConsumed: Bool {
+        viewOnce && sender == .them && viewedAt != nil
+    }
+    var shouldMaskViewOnce: Bool {
+        viewOnce && sender == .them && viewedAt == nil
+    }
+    var previewText: String {
+        if isImage {
+            if viewOnce {
+                return T("View once", "Ver una vez")
+            }
+            return text.isEmpty ? T("Photo", "Foto") : text
+        }
+        return text
+    }
 }
 
 /// Lifecycle of the "abandoned match" rule.
@@ -74,6 +104,10 @@ struct Match: Identifiable, Codable, Equatable, Sendable {
     var unreadCount: Int = 0
     /// Preview line when full message history is not loaded yet.
     var lastMessagePreview: String?
+    /// Server-side opening-message counters (live backend only).
+    var serverQuickMessagesSent: Int?
+    var serverHasReceivedReply: Bool?
+    var serverCanSend: Bool?
 
 
     // MARK: Opening-message rule (max 5 unanswered messages per side)
@@ -110,10 +144,22 @@ struct Match: Identifiable, Codable, Equatable, Sendable {
     }
 
     /// The conversation is unlocked once they have replied at least once.
-    var isConversationOpen: Bool { hasReplyFromThem }
+    var isConversationOpen: Bool {
+        if let serverHasReceivedReply { return serverHasReceivedReply }
+        return hasReplyFromThem
+    }
 
     var remainingOpeningMessages: Int {
-        isConversationOpen ? Int.max : max(0, Self.openingMessageLimit - unansweredFromMe)
+        if let sent = serverQuickMessagesSent, !isConversationOpen {
+            return max(0, Self.openingMessageLimit - sent)
+        }
+        return isConversationOpen ? Int.max : max(0, Self.openingMessageLimit - unansweredFromMe)
+    }
+
+    var canSendMessages: Bool {
+        if isEnded { return false }
+        if let serverCanSend { return serverCanSend }
+        return isConversationOpen || remainingOpeningMessages > 0
     }
 
     var isEnded: Bool { lifecycle == .ended }

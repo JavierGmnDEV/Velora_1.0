@@ -119,6 +119,7 @@ final class AppState {
         PushNotificationService.registerWithBackendIfPossible()
         await refreshDirectory()
         evaluateMatchLifecycles()
+        startRealtimeIfNeeded()
     }
 
     /// Switch discovery source after a successful backend login.
@@ -162,6 +163,7 @@ final class AppState {
             await refreshDirectory()
             await refreshMatchesFromBackend()
             await refreshInboxFromBackend()
+            startRealtimeIfNeeded()
             sessionTick += 1
             persist()
         } catch {
@@ -219,6 +221,7 @@ final class AppState {
             await refreshDirectory()
             await refreshMatchesFromBackend()
             await refreshInboxFromBackend()
+            startRealtimeIfNeeded()
             persist()
         } catch {
             // Cuenta local ya válida; el API puede estar caído.
@@ -630,6 +633,10 @@ final class AppState {
     /// at most five consecutive messages until the other person replies.
     @discardableResult
     func send(_ text: String, in matchID: UUID) -> SendOutcome {
+        let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else {
+            return .rejected(T("Write a message first.", "Escribe un mensaje primero."))
+        }
         guard let index = matches.firstIndex(where: { $0.id == matchID }) else {
             return .rejected(T("This match is no longer available.", "Este match ya no está disponible."))
         }
@@ -639,7 +646,7 @@ final class AppState {
             return .rejected(T("This match has ended.", "Este match ha terminado."))
         }
 
-        if !match.isConversationOpen, match.unansweredFromMe >= Match.openingMessageLimit {
+        if !match.canSendMessages {
             SafetyLog.shared.record(.messageRejected, detail: "opening_limit")
             return .rejected(T(
                 "You've used your five opening messages. Wait for a reply before writing again.",
@@ -647,38 +654,374 @@ final class AppState {
             ))
         }
 
-        switch ContentModerator.screen(text, conversationOpen: match.isConversationOpen) {
+        switch ContentModerator.screen(trimmed, conversationOpen: match.isConversationOpen) {
         case .blocked(let reason):
             return .rejected(reason)
         case .allowed:
             break
         }
 
-        match.messages.append(
-            Message(sender: .me,
-                    text: text.trimmingCharacters(in: .whitespacesAndNewlines),
-                    sentAt: ServerClock.shared.now)
+        let clientMessageId = UUID()
+        let optimistic = Message(
+            clientMessageId: clientMessageId,
+            sender: .me,
+            text: trimmed,
+            sentAt: ServerClock.shared.now,
+            kind: .text,
+            deliveryStatus: directory.isLive ? .pending : .sent
         )
+        match.messages.append(optimistic)
         match.lifecycle = match.lifecycle == .ended ? .ended : .active
         match.stageDeadline = nil
+        match.lastMessagePreview = trimmed
+        if let sent = match.serverQuickMessagesSent, !match.isConversationOpen {
+            match.serverQuickMessagesSent = sent + 1
+            match.serverCanSend = (sent + 1) < Match.openingMessageLimit
+        }
         matches[index] = match
         persist()
 
         if directory.isLive, let conversationId = match.conversationId {
-            let body = text.trimmingCharacters(in: .whitespacesAndNewlines)
-            let matchId = match.id
+            Task { await deliverMessage(matchId: matchID, clientMessageId: clientMessageId, conversationId: conversationId, body: trimmed, kind: .text, attachmentId: nil) }
+        }
+        return .sent
+    }
+
+    @discardableResult
+    func sendImage(_ imageData: Data, caption: String = "", viewOnce: Bool = false, in matchID: UUID) -> SendOutcome {
+        guard let index = matches.firstIndex(where: { $0.id == matchID }) else {
+            return .rejected(T("This match is no longer available.", "Este match ya no está disponible."))
+        }
+        var match = matches[index]
+        guard !match.isEnded else {
+            return .rejected(T("This match has ended.", "Este match ha terminado."))
+        }
+        if !match.canSendMessages {
+            return .rejected(T(
+                "You've used your five opening messages. Wait for a reply before writing again.",
+                "Ya usaste tus cinco mensajes iniciales. Espera una respuesta antes de escribir de nuevo."
+            ))
+        }
+
+        let trimmedCaption = caption.trimmingCharacters(in: .whitespacesAndNewlines)
+        let clientMessageId = UUID()
+        let optimistic = Message(
+            clientMessageId: clientMessageId,
+            sender: .me,
+            text: trimmedCaption,
+            sentAt: ServerClock.shared.now,
+            kind: .image,
+            viewOnce: viewOnce,
+            deliveryStatus: directory.isLive ? .pending : .sent
+        )
+        match.messages.append(optimistic)
+        match.lastMessagePreview = optimistic.previewText
+        if let sent = match.serverQuickMessagesSent, !match.isConversationOpen {
+            match.serverQuickMessagesSent = sent + 1
+            match.serverCanSend = (sent + 1) < Match.openingMessageLimit
+        }
+        matches[index] = match
+        persist()
+
+        if directory.isLive, let conversationId = match.conversationId {
             Task {
                 do {
-                    _ = try await VeloraApiClient.sendMessage(conversationId: conversationId, body: body)
-                    // Dar tiempo a Sofía (bot) a responder y traer el hilo.
-                    try? await Task.sleep(nanoseconds: 1_500_000_000)
-                    await refreshConversationFromBackend(matchId: matchId)
+                    let attachmentId = try await VeloraApiClient.uploadChatAttachment(conversationId: conversationId, jpegData: imageData)
+                    ChatAttachmentStore.save(imageData, attachmentId: attachmentId)
+                    if let matchIndex = matches.firstIndex(where: { $0.id == matchID }),
+                       let msgIndex = matches[matchIndex].messages.firstIndex(where: { $0.clientMessageId == clientMessageId }) {
+                        matches[matchIndex].messages[msgIndex].attachmentId = attachmentId
+                    }
+                    await deliverMessage(
+                        matchId: matchID,
+                        clientMessageId: clientMessageId,
+                        conversationId: conversationId,
+                        body: trimmedCaption,
+                        kind: .image,
+                        attachmentId: attachmentId,
+                        viewOnce: viewOnce
+                    )
                 } catch {
-                    syncError = error.localizedDescription
+                    markMessageFailed(matchId: matchID, clientMessageId: clientMessageId, error: error.localizedDescription)
                 }
             }
         }
         return .sent
+    }
+
+    func retryMessage(in matchID: UUID, messageID: UUID) {
+        guard let matchIndex = matches.firstIndex(where: { $0.id == matchID }),
+              let messageIndex = matches[matchIndex].messages.firstIndex(where: { $0.id == messageID }),
+              matches[matchIndex].messages[messageIndex].deliveryStatus == .failed,
+              let clientMessageId = matches[matchIndex].messages[messageIndex].clientMessageId,
+              let conversationId = matches[matchIndex].conversationId
+        else { return }
+
+        matches[matchIndex].messages[messageIndex].deliveryStatus = .pending
+        persist()
+
+        let message = matches[matchIndex].messages[messageIndex]
+        Task {
+            if message.kind == .image, let attachmentId = message.attachmentId {
+                await deliverMessage(
+                    matchId: matchID,
+                    clientMessageId: clientMessageId,
+                    conversationId: conversationId,
+                    body: message.text,
+                    kind: .image,
+                    attachmentId: attachmentId,
+                    viewOnce: message.viewOnce
+                )
+            } else {
+                await deliverMessage(
+                    matchId: matchID,
+                    clientMessageId: clientMessageId,
+                    conversationId: conversationId,
+                    body: message.text,
+                    kind: .text,
+                    attachmentId: nil
+                )
+            }
+        }
+    }
+
+    private func deliverMessage(
+        matchId: UUID,
+        clientMessageId: UUID,
+        conversationId: UUID,
+        body: String,
+        kind: Message.Kind,
+        attachmentId: UUID?,
+        viewOnce: Bool = false
+    ) async {
+        do {
+            let dto = try await VeloraApiClient.sendMessage(
+                conversationId: conversationId,
+                body: body,
+                clientMessageId: clientMessageId,
+                messageKind: kind.rawValue,
+                attachmentId: attachmentId,
+                viewOnce: viewOnce
+            )
+            confirmOutboundMessage(matchId: matchId, clientMessageId: clientMessageId, dto: dto)
+            syncError = nil
+        } catch {
+            markMessageFailed(matchId: matchId, clientMessageId: clientMessageId, error: error.localizedDescription)
+        }
+    }
+
+    private func confirmOutboundMessage(matchId: UUID, clientMessageId: UUID, dto: VeloraApiClient.MessageDTO) {
+        guard let matchIndex = matches.firstIndex(where: { $0.id == matchId }),
+              let messageIndex = matches[matchIndex].messages.firstIndex(where: { $0.clientMessageId == clientMessageId })
+        else { return }
+        let mapped = mapMessageDTO(dto)
+        matches[matchIndex].messages[messageIndex] = mapped
+        matches[matchIndex].lastMessagePreview = mapped.previewText
+        persist()
+    }
+
+    private func markMessageFailed(matchId: UUID, clientMessageId: UUID, error: String) {
+        guard let matchIndex = matches.firstIndex(where: { $0.id == matchId }),
+              let messageIndex = matches[matchIndex].messages.firstIndex(where: { $0.clientMessageId == clientMessageId })
+        else { return }
+        matches[matchIndex].messages[messageIndex].deliveryStatus = .failed
+        syncError = error
+        persist()
+    }
+
+    // MARK: Realtime (WebSocket)
+
+    func startRealtimeIfNeeded() {
+        guard directory.isLive, AuthTokenStore.accessToken != nil else { return }
+        VeloraRealtimeService.shared.onEvent = { [weak self] type, data in
+            Task { @MainActor in
+                await self?.handleRealtimeEvent(type: type, data: data)
+            }
+        }
+        VeloraRealtimeService.shared.connect()
+    }
+
+    func stopRealtime() {
+        VeloraRealtimeService.shared.disconnect()
+    }
+
+    func reconnectRealtimeIfNeeded() {
+        guard directory.isLive, AuthTokenStore.accessToken != nil else { return }
+        VeloraRealtimeService.shared.reconnect()
+    }
+
+    private func handleRealtimeEvent(type: String, data: [String: Any]) async {
+        switch type {
+        case "message.created":
+            applyMessageCreated(data)
+        case "conversation.state_updated":
+            applyConversationStateUpdated(data)
+        case "match.created":
+            await refreshMatchesFromBackend()
+            await refreshInboxFromBackend()
+        case "match.ended":
+            await refreshMatchesFromBackend()
+            await refreshInboxFromBackend()
+        default:
+            break
+        }
+    }
+
+    private func applyMessageCreated(_ data: [String: Any]) {
+        guard let conversationId = uuid(from: data["conversation_id"]),
+              let messageId = uuid(from: data["message_id"]),
+              let matchIndex = matches.firstIndex(where: { $0.conversationId == conversationId })
+        else { return }
+
+        let me = AuthTokenStore.backendUserId?.lowercased()
+        let senderId = (data["sender_id"] as? String)?.lowercased()
+        let isFromMe = senderId == me
+
+        if !isFromMe {
+            matches[matchIndex].unreadCount += 1
+        }
+
+        let body = data["body"] as? String ?? ""
+        let kindRaw = data["message_kind"] as? String ?? "text"
+        let kind = Message.Kind(rawValue: kindRaw) ?? .text
+        let preview = Message(
+            sender: .them,
+            text: body,
+            sentAt: ServerClock.shared.now,
+            kind: kind,
+            viewOnce: data["view_once"] as? Bool ?? false
+        ).previewText
+        matches[matchIndex].lastMessagePreview = preview
+
+        if matches[matchIndex].messages.contains(where: { $0.id == messageId }) {
+            persist()
+            return
+        }
+
+        if isFromMe,
+           let clientId = data["client_message_id"] as? String,
+           let clientUUID = UUID(uuidString: clientId),
+           let existingIndex = matches[matchIndex].messages.firstIndex(where: { $0.clientMessageId == clientUUID }) {
+            matches[matchIndex].messages[existingIndex] = messageFromRealtimePayload(data, messageId: messageId, sender: .me)
+            persist()
+            return
+        }
+
+        let sender: Message.Sender = isFromMe ? .me : .them
+        matches[matchIndex].messages.append(messageFromRealtimePayload(data, messageId: messageId, sender: sender))
+        matches[matchIndex].messages.sort {
+            let left = $0.sequenceNumber ?? Int($0.sentAt.timeIntervalSince1970)
+            let right = $1.sequenceNumber ?? Int($1.sentAt.timeIntervalSince1970)
+            return left < right
+        }
+        if sender == .them {
+            matches[matchIndex].serverHasReceivedReply = true
+            matches[matchIndex].serverCanSend = true
+        }
+        persist()
+    }
+
+    private func applyConversationStateUpdated(_ data: [String: Any]) {
+        guard let conversationId = uuid(from: data["conversation_id"]),
+              let userId = (data["user_id"] as? String)?.lowercased(),
+              let myId = AuthTokenStore.backendUserId?.lowercased(),
+              userId == myId,
+              let matchIndex = matches.firstIndex(where: { $0.conversationId == conversationId })
+        else { return }
+
+        if let quick = data["quick_messages_sent"] as? Int {
+            matches[matchIndex].serverQuickMessagesSent = quick
+        } else if let quick = data["quick_messages_sent"] as? Double {
+            matches[matchIndex].serverQuickMessagesSent = Int(quick)
+        }
+        if let hasReply = data["has_received_reply"] as? Bool {
+            matches[matchIndex].serverHasReceivedReply = hasReply
+        }
+        if let canSend = data["can_send"] as? Bool {
+            matches[matchIndex].serverCanSend = canSend
+        }
+        persist()
+    }
+
+    private func messageFromRealtimePayload(_ data: [String: Any], messageId: UUID, sender: Message.Sender) -> Message {
+        let body = data["body"] as? String ?? ""
+        let kind = Message.Kind(rawValue: data["message_kind"] as? String ?? "text") ?? .text
+        let attachmentId = uuid(from: data["attachment_id"])
+        let viewOnce = data["view_once"] as? Bool ?? false
+        let viewedAt = parseInstant(data["viewed_at"])
+        let createdAt = parseInstant(data["created_at"]) ?? ServerClock.shared.now
+        let sequence = intValue(data["sequence_number"])
+        let clientId = uuid(from: data["client_message_id"])
+        return Message(
+            id: messageId,
+            clientMessageId: clientId,
+            sender: sender,
+            text: body,
+            sentAt: createdAt,
+            kind: kind,
+            attachmentId: attachmentId,
+            viewOnce: viewOnce,
+            viewedAt: viewedAt,
+            deliveryStatus: .sent,
+            sequenceNumber: sequence
+        )
+    }
+
+    private func mapMessageDTO(_ dto: VeloraApiClient.MessageDTO) -> Message {
+        let me = AuthTokenStore.backendUserId?.lowercased()
+        let sender: Message.Sender = dto.senderUserId.lowercased() == me ? .me : .them
+        return Message(
+            id: UUID(uuidString: dto.id) ?? UUID(),
+            clientMessageId: dto.clientMessageId.flatMap(UUID.init(uuidString:)),
+            sender: sender,
+            text: dto.body,
+            sentAt: ISO8601DateFormatter().date(from: dto.createdAt ?? "") ?? ServerClock.shared.now,
+            kind: Message.Kind(rawValue: dto.messageKind ?? "text") ?? .text,
+            attachmentId: dto.attachmentId.flatMap(UUID.init(uuidString:)),
+            viewOnce: dto.viewOnce ?? false,
+            viewedAt: dto.viewedAt.flatMap { ISO8601DateFormatter().date(from: $0) },
+            deliveryStatus: .sent,
+            sequenceNumber: dto.sequenceNumber
+        )
+    }
+
+    func markMessageMediaViewed(matchId: UUID, messageId: UUID) async {
+        guard directory.isLive,
+              let matchIndex = matches.firstIndex(where: { $0.id == matchId }),
+              let conversationId = matches[matchIndex].conversationId,
+              let messageIndex = matches[matchIndex].messages.firstIndex(where: { $0.id == messageId })
+        else { return }
+
+        do {
+            let dto = try await VeloraApiClient.markMessageMediaViewed(
+                conversationId: conversationId,
+                messageId: messageId
+            )
+            matches[matchIndex].messages[messageIndex] = mapMessageDTO(dto)
+            if let attachmentId = matches[matchIndex].messages[messageIndex].attachmentId {
+                ChatAttachmentStore.remove(attachmentId)
+            }
+            persist()
+        } catch {
+            syncError = error.localizedDescription
+        }
+    }
+
+    private func parseInstant(_ value: Any?) -> Date? {
+        guard let raw = value as? String else { return nil }
+        return ISO8601DateFormatter().date(from: raw)
+    }
+
+    private func intValue(_ value: Any?) -> Int? {
+        if let int = value as? Int { return int }
+        if let double = value as? Double { return Int(double) }
+        if let string = value as? String, let int = Int(string) { return int }
+        return nil
+    }
+
+    private func uuid(from value: Any?) -> UUID? {
+        guard let raw = value as? String else { return nil }
+        return UUID(uuidString: raw)
     }
 
     func refreshConversationFromBackend(matchId: UUID) async {
@@ -689,20 +1032,9 @@ final class AppState {
 
         do {
             let remote = try await VeloraApiClient.fetchMessages(conversationId: conversationId)
-            let me = AuthTokenStore.backendUserId?.lowercased()
-            let mapped = remote
+            matches[index].messages = remote
                 .sorted { ($0.sequenceNumber ?? 0) < ($1.sequenceNumber ?? 0) }
-                .map { dto -> Message in
-                    let sender: Message.Sender =
-                        dto.senderUserId.lowercased() == me ? .me : .them
-                    return Message(
-                        id: UUID(uuidString: dto.id) ?? UUID(),
-                        sender: sender,
-                        text: dto.body,
-                        sentAt: ISO8601DateFormatter().date(from: dto.createdAt ?? "") ?? ServerClock.shared.now
-                    )
-                }
-            matches[index].messages = mapped
+                .map(mapMessageDTO)
             persist()
             syncError = nil
         } catch {
@@ -737,6 +1069,7 @@ final class AppState {
     func markMessagesRead(in matchID: UUID) {
         guard let index = matches.firstIndex(where: { $0.id == matchID }) else { return }
         guard matches[index].privacyAllowsReceipts(profile.privacy) else { return }
+        matches[index].unreadCount = 0
         for messageIndex in matches[index].messages.indices
         where matches[index].messages[messageIndex].readAt == nil
             && matches[index].messages[messageIndex].sender == .them {
@@ -960,7 +1293,6 @@ final class AppState {
         guard directory.isLive else { return }
         do {
             let remoteMatches = try await VeloraApiClient.fetchMatches()
-            let me = AuthTokenStore.backendUserId?.lowercased()
             var built: [Match] = []
             for item in remoteMatches {
                 let conversationId = UUID(uuidString: item.conversationId)
@@ -974,18 +1306,7 @@ final class AppState {
                     let messages = (try? await VeloraApiClient.fetchMessages(conversationId: conversationId)) ?? []
                     match.messages = messages
                         .sorted { ($0.sequenceNumber ?? 0) < ($1.sequenceNumber ?? 0) }
-                        .map { dto in
-                            let sender: Message.Sender = {
-                                if dto.senderUserId.lowercased() == me { return .me }
-                                return .them
-                            }()
-                            return Message(
-                                id: UUID(uuidString: dto.id) ?? UUID(),
-                                sender: sender,
-                                text: dto.body,
-                                sentAt: ISO8601DateFormatter().date(from: dto.createdAt ?? "") ?? ServerClock.shared.now
-                            )
-                        }
+                        .map(mapMessageDTO)
                 }
                 built.append(match)
             }
@@ -1013,6 +1334,9 @@ final class AppState {
                 if let index = byMatchId[matchId] {
                     matches[index].lastMessagePreview = item.lastMessagePreview
                     matches[index].unreadCount = item.unreadCount ?? 0
+                    matches[index].serverQuickMessagesSent = item.quickMessagesSent
+                    matches[index].serverHasReceivedReply = item.hasReceivedReply
+                    matches[index].serverCanSend = item.canSend
                     if matches[index].conversationId == nil {
                         matches[index].conversationId = conversationId
                     }
@@ -1032,6 +1356,9 @@ final class AppState {
                     )
                     match.lastMessagePreview = item.lastMessagePreview
                     match.unreadCount = item.unreadCount ?? 0
+                    match.serverQuickMessagesSent = item.quickMessagesSent
+                    match.serverHasReceivedReply = item.hasReceivedReply
+                    match.serverCanSend = item.canSend
                     if let preview = item.lastMessagePreview, !preview.isEmpty {
                         match.messages = [
                             Message(sender: .them, text: preview, sentAt: ServerClock.shared.now)
@@ -1048,6 +1375,7 @@ final class AppState {
     }
 
     func signOut() {
+        stopRealtime()
         PushNotificationService.unregisterFromBackend()
         auth.signOut()
         directory = SampleDirectory()
@@ -1074,6 +1402,7 @@ final class AppState {
             }
         }
         PushNotificationService.unregisterFromBackend()
+        stopRealtime()
         auth.deleteAccountLocalOnly()
         profile = Profile()
         preferences = DiscoveryPreferences()
@@ -1112,6 +1441,7 @@ final class AppState {
         await refreshDirectory()
         await refreshMatchesFromBackend()
         await refreshInboxFromBackend()
+        startRealtimeIfNeeded()
         persist()
         noteSessionChanged()
         SafetyLog.shared.record(.signIn, detail: "provider=apple")

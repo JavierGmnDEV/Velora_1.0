@@ -49,7 +49,7 @@ struct MainTabView: View {
 
     private var liveMatchCount: Int { state.matches.filter { !$0.isEnded }.count }
     private var messageCount: Int {
-        state.matches.filter { !$0.isEnded && !$0.messages.isEmpty }.count
+        state.matches.filter { !$0.isEnded }.reduce(0) { $0 + max($1.unreadCount, 0) }
     }
 
     var body: some View {
@@ -94,6 +94,7 @@ struct MainTabView: View {
             guard phase == .active else { return }
             ServerClock.shared.tick()
             state.evaluateMatchLifecycles()
+            state.reconnectRealtimeIfNeeded()
         }
         .onChange(of: selection) { _, _ in
             hidesTabBar = false

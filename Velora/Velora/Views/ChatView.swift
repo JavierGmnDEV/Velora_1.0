@@ -6,6 +6,7 @@
 //  prompts are enforced by `AppState`; this view only reflects that state.
 //
 
+import PhotosUI
 import SwiftUI
 
 struct ChatView: View {
@@ -19,6 +20,10 @@ struct ChatView: View {
     @State private var rejection: String?
     @State private var showReport: Bool = false
     @State private var showUnmatchConfirm: Bool = false
+    @State private var photoItem: PhotosPickerItem?
+    @State private var pendingPhotoJPEG: Data?
+    @State private var showPhotoSendOptions = false
+    @State private var showPhotoPicker = false
     @FocusState private var composerFocused: Bool
 
     private var match: Match? { state.matches.first { $0.id == matchID } }
@@ -127,15 +132,63 @@ struct ChatView: View {
         }
         .task(id: matchID) {
             guard state.isUsingDemoData == false else { return }
-            while !Task.isCancelled {
-                await state.refreshConversationFromBackend(matchId: matchID)
-                // Si Camila unmatcheó, el match desaparece.
-                if state.matches.first(where: { $0.id == matchID }) == nil {
-                    dismiss()
-                    return
-                }
-                try? await Task.sleep(nanoseconds: 2_500_000_000)
+            await state.refreshConversationFromBackend(matchId: matchID)
+            if state.matches.first(where: { $0.id == matchID }) == nil {
+                dismiss()
             }
+        }
+        .onChange(of: photoItem) { _, item in
+            guard let item else { return }
+            Task {
+                defer { photoItem = nil }
+                guard let data = try? await item.loadTransferable(type: Data.self),
+                      let image = UIImage(data: data),
+                      let jpeg = image.jpegData(compressionQuality: 0.82) else { return }
+                // Solo guardamos en memoria y mostramos preview; nunca enviamos aquí.
+                pendingPhotoJPEG = jpeg
+                showPhotoSendOptions = true
+            }
+        }
+        .fullScreenCover(isPresented: $showPhotoSendOptions, onDismiss: {
+            // Si el usuario cierra el preview sin confirmar, descartamos la foto pendiente.
+            pendingPhotoJPEG = nil
+        }) {
+            if let jpeg = pendingPhotoJPEG, let image = UIImage(data: jpeg) {
+                ChatPhotoSendPreviewSheet(
+                    image: image,
+                    onSend: {
+                        sendPendingPhoto(viewOnce: false)
+                        showPhotoSendOptions = false
+                    },
+                    onSendViewOnce: {
+                        sendPendingPhoto(viewOnce: true)
+                        showPhotoSendOptions = false
+                    },
+                    onChooseAnother: {
+                        pendingPhotoJPEG = nil
+                        showPhotoSendOptions = false
+                        showPhotoPicker = true
+                    },
+                    onCancel: {
+                        pendingPhotoJPEG = nil
+                        showPhotoSendOptions = false
+                    }
+                )
+            }
+        }
+        .photosPicker(isPresented: $showPhotoPicker, selection: $photoItem, matching: .images)
+    }
+
+    private func sendPendingPhoto(viewOnce: Bool) {
+        guard let jpeg = pendingPhotoJPEG else { return }
+        pendingPhotoJPEG = nil
+        switch state.sendImage(jpeg, viewOnce: viewOnce, in: matchID) {
+        case .sent:
+            withAnimation { rejection = nil }
+            Haptics.tap(.light)
+        case .rejected(let reason):
+            withAnimation { rejection = reason }
+            Haptics.tap(.warning)
         }
     }
 
@@ -147,8 +200,10 @@ struct ChatView: View {
                 LazyVStack(spacing: 10) {
                     matchIntro(match)
                     ForEach(match.messages) { message in
-                        MessageBubble(message: message)
-                            .id(message.id)
+                        MessageBubble(message: message, matchID: matchID) {
+                            state.retryMessage(in: matchID, messageID: message.id)
+                        }
+                        .id(message.id)
                     }
                 }
                 .padding(.horizontal, 16)
@@ -244,6 +299,14 @@ struct ChatView: View {
             }
 
             HStack(spacing: 10) {
+                PhotosPicker(selection: $photoItem, matching: .images) {
+                    Image(systemName: "photo")
+                        .font(.system(size: 18, weight: .semibold))
+                        .foregroundStyle(canSend(match) ? Velora.gold : Velora.textMuted)
+                        .frame(width: 40, height: 44)
+                }
+                .disabled(!canSend(match))
+
                 TextField(
                     "",
                     text: $draft,
@@ -314,7 +377,7 @@ struct ChatView: View {
     }
 
     private func canSend(_ match: Match) -> Bool {
-        !match.isEnded && (match.isConversationOpen || match.remainingOpeningMessages > 0)
+        match.canSendMessages
     }
 
     private func send(in match: Match) {
@@ -345,6 +408,13 @@ struct ChatView: View {
 
 struct MessageBubble: View {
     let message: Message
+    let matchID: UUID
+    var onRetry: (() -> Void)?
+
+    @Environment(AppState.self) private var state
+    @State private var image: UIImage?
+    @State private var showPhotoViewer = false
+    @State private var isOpeningViewOnce = false
 
     var body: some View {
         switch message.sender {
@@ -364,24 +434,226 @@ struct MessageBubble: View {
             HStack {
                 if message.sender == .me { Spacer(minLength: 50) }
                 VStack(alignment: message.sender == .me ? .trailing : .leading, spacing: 4) {
-                    Text(message.text)
-                        .font(Velora.label(15, .regular))
-                        .foregroundStyle(message.sender == .me ? Velora.inkDeep : Velora.textPrimary)
-                        .padding(.horizontal, 14)
-                        .padding(.vertical, 10)
-                        .background {
-                            RoundedRectangle(cornerRadius: 20, style: .continuous)
-                                .fill(message.sender == .me
-                                      ? AnyShapeStyle(Velora.goldSheen)
-                                      : AnyShapeStyle(Velora.surfaceRaised))
+                    bubbleContent
+                    HStack(spacing: 8) {
+                        if message.deliveryStatus == .failed, message.sender == .me {
+                            Button(T("Retry", "Reintentar"), action: { onRetry?() })
+                                .font(Velora.label(11, .semibold))
+                                .foregroundStyle(Velora.ember)
+                        } else if message.deliveryStatus == .pending, message.sender == .me {
+                            ProgressView()
+                                .scaleEffect(0.7)
+                                .tint(Velora.textMuted)
                         }
-                    Text(message.sentAt.formatted(date: .omitted, time: .shortened))
-                        .font(Velora.label(10, .regular))
-                        .foregroundStyle(Velora.textMuted)
+                        Text(message.sentAt.formatted(date: .omitted, time: .shortened))
+                            .font(Velora.label(10, .regular))
+                            .foregroundStyle(Velora.textMuted)
+                    }
                 }
                 if message.sender == .them { Spacer(minLength: 50) }
             }
             .transition(.scale(scale: 0.9).combined(with: .opacity))
+            .task(id: taskKey) {
+                await loadImageIfNeeded()
+            }
+            .fullScreenCover(isPresented: $showPhotoViewer) {
+                ChatPhotoViewer(image: image, isLoading: isOpeningViewOnce) {
+                    showPhotoViewer = false
+                }
+            }
+        }
+    }
+
+    private var taskKey: String {
+        "\(message.id.uuidString)-\(message.viewedAt?.timeIntervalSince1970 ?? 0)"
+    }
+
+    @ViewBuilder
+    private var bubbleContent: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            if message.isImage {
+                imageBubble
+            }
+            if !message.text.isEmpty {
+                Text(message.text)
+                    .font(Velora.label(15, .regular))
+                    .foregroundStyle(message.sender == .me ? Velora.inkDeep : Velora.textPrimary)
+            } else if !message.isImage {
+                Text(message.text)
+                    .font(Velora.label(15, .regular))
+                    .foregroundStyle(message.sender == .me ? Velora.inkDeep : Velora.textPrimary)
+            }
+        }
+        .padding(.horizontal, message.isImage && message.text.isEmpty ? 4 : 14)
+        .padding(.vertical, message.isImage && message.text.isEmpty ? 4 : 10)
+        .background {
+            if message.isImage && message.text.isEmpty {
+                EmptyView()
+            } else {
+                RoundedRectangle(cornerRadius: 20, style: .continuous)
+                    .fill(message.sender == .me
+                          ? AnyShapeStyle(Velora.goldSheen)
+                          : AnyShapeStyle(Velora.surfaceRaised))
+            }
+        }
+        .opacity(message.deliveryStatus == .failed ? 0.55 : 1)
+    }
+
+    @ViewBuilder
+    private var imageBubble: some View {
+        Group {
+            if message.isViewOnceConsumed {
+                viewOnceConsumedPlaceholder
+            } else if message.shouldMaskViewOnce {
+                viewOncePlaceholder
+            } else if let image {
+                Image(uiImage: image)
+                    .resizable()
+                    .scaledToFill()
+            } else {
+                ZStack {
+                    RoundedRectangle(cornerRadius: 16, style: .continuous)
+                        .fill(Color.white.opacity(0.08))
+                    ProgressView().tint(Velora.gold)
+                }
+            }
+        }
+        .frame(width: 220, height: 220)
+        .clipShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
+        .overlay(alignment: .bottomLeading) {
+            if message.viewOnce, !message.isViewOnceConsumed {
+                Label(T("Once", "Una vez"), systemImage: "eye.fill")
+                    .font(Velora.label(10, .semibold))
+                    .foregroundStyle(.white)
+                    .padding(.horizontal, 8)
+                    .padding(.vertical, 4)
+                    .background(Capsule().fill(Color.black.opacity(0.45)))
+                    .padding(8)
+            }
+        }
+        .contentShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
+        .onTapGesture {
+            Task { await openPhoto() }
+        }
+    }
+
+    private var viewOncePlaceholder: some View {
+        ZStack {
+            RoundedRectangle(cornerRadius: 16, style: .continuous)
+                .fill(
+                    LinearGradient(
+                        colors: [Velora.gold.opacity(0.35), Color.white.opacity(0.08)],
+                        startPoint: .topLeading,
+                        endPoint: .bottomTrailing
+                    )
+                )
+            VStack(spacing: 8) {
+                Image(systemName: "eye.fill")
+                    .font(.system(size: 28, weight: .semibold))
+                Text(T("Tap to view", "Toca para ver"))
+                    .font(Velora.label(12, .semibold))
+            }
+            .foregroundStyle(.white)
+        }
+    }
+
+    private var viewOnceConsumedPlaceholder: some View {
+        ZStack {
+            RoundedRectangle(cornerRadius: 16, style: .continuous)
+                .fill(Color.white.opacity(0.06))
+            VStack(spacing: 8) {
+                Image(systemName: "eye.slash")
+                    .font(.system(size: 24, weight: .semibold))
+                Text(T("Opened", "Abierta"))
+                    .font(Velora.label(12, .semibold))
+            }
+            .foregroundStyle(Velora.textMuted)
+        }
+    }
+
+    private func openPhoto() async {
+        guard !message.isViewOnceConsumed else { return }
+        if message.shouldMaskViewOnce {
+            isOpeningViewOnce = true
+            showPhotoViewer = true
+            await loadImageIfNeeded(force: true)
+            await state.markMessageMediaViewed(matchId: matchID, messageId: message.id)
+            isOpeningViewOnce = false
+            return
+        }
+        if image == nil {
+            isOpeningViewOnce = true
+            await loadImageIfNeeded(force: true)
+            isOpeningViewOnce = false
+        }
+        guard image != nil else { return }
+        showPhotoViewer = true
+    }
+
+    private func loadImageIfNeeded(force: Bool = false) async {
+        guard message.isImage else { return }
+        if !force, message.shouldMaskViewOnce || message.isViewOnceConsumed { return }
+        if let attachmentId = message.attachmentId,
+           let cached = ChatAttachmentStore.loadImage(attachmentId) {
+            image = cached
+            return
+        }
+        guard let attachmentId = message.attachmentId else { return }
+        do {
+            let data = try await VeloraApiClient.fetchChatAttachment(attachmentId: attachmentId)
+            image = UIImage(data: data)
+        } catch {
+            image = nil
+        }
+    }
+}
+
+struct ChatPhotoViewer: View {
+    let image: UIImage?
+    let isLoading: Bool
+    var onDismiss: () -> Void
+
+    @State private var scale: CGFloat = 1
+    @State private var lastScale: CGFloat = 1
+
+    var body: some View {
+        ZStack {
+            Color.black.ignoresSafeArea()
+            if let image {
+                Image(uiImage: image)
+                    .resizable()
+                    .scaledToFit()
+                    .scaleEffect(scale)
+                    .gesture(
+                        MagnificationGesture()
+                            .onChanged { value in
+                                scale = min(max(lastScale * value, 1), 4)
+                            }
+                            .onEnded { _ in
+                                lastScale = scale
+                                if scale <= 1.05 {
+                                    scale = 1
+                                    lastScale = 1
+                                }
+                            }
+                    )
+                    .padding()
+            } else if isLoading {
+                ProgressView()
+                    .tint(.white)
+            }
+            VStack {
+                HStack {
+                    Spacer()
+                    Button(action: onDismiss) {
+                        Image(systemName: "xmark.circle.fill")
+                            .font(.system(size: 28))
+                            .foregroundStyle(.white.opacity(0.9))
+                    }
+                    .padding()
+                }
+                Spacer()
+            }
         }
     }
 }

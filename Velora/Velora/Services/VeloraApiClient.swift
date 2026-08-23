@@ -298,6 +298,10 @@ enum VeloraApiClient {
     let senderUserId: String
     let clientMessageId: String?
     let body: String
+    let messageKind: String?
+    let attachmentId: String?
+    let viewOnce: Bool?
+    let viewedAt: String?
     let isQuickMessage: Bool?
     let sequenceNumber: Int?
     let createdAt: String?
@@ -307,9 +311,22 @@ enum VeloraApiClient {
       case senderUserId = "sender_user_id"
       case clientMessageId = "client_message_id"
       case body
+      case messageKind = "message_kind"
+      case attachmentId = "attachment_id"
+      case viewOnce = "view_once"
+      case viewedAt = "viewed_at"
       case isQuickMessage = "is_quick_message"
       case sequenceNumber = "sequence_number"
       case createdAt = "created_at"
+    }
+  }
+
+  struct ChatAttachmentUploadDTO: Decodable {
+    let attachmentId: String
+    let contentType: String?
+    enum CodingKeys: String, CodingKey {
+      case attachmentId = "attachment_id"
+      case contentType = "content_type"
     }
   }
 
@@ -599,14 +616,72 @@ enum VeloraApiClient {
     return page.items
   }
 
-  static func sendMessage(conversationId: UUID, body: String) async throws -> MessageDTO {
-    try decode(
+  static func sendMessage(
+    conversationId: UUID,
+    body: String,
+    clientMessageId: UUID,
+    messageKind: String = "text",
+    attachmentId: UUID? = nil,
+    viewOnce: Bool = false
+  ) async throws -> MessageDTO {
+    var json: [String: Any] = [
+      "body": body,
+      "client_message_id": clientMessageId.uuidString.lowercased(),
+      "message_kind": messageKind
+    ]
+    if let attachmentId {
+      json["attachment_id"] = attachmentId.uuidString.lowercased()
+    }
+    if viewOnce {
+      json["view_once"] = true
+    }
+    return try decode(
       await postJSON(
         path: "/v1/conversations/\(conversationId.uuidString.lowercased())/messages",
-        json: [
-          "body": body,
-          "client_message_id": UUID().uuidString.lowercased()
-        ],
+        json: json,
+        bearer: try requireToken()
+      )
+    )
+  }
+
+  static func uploadChatAttachment(conversationId: UUID, jpegData: Data) async throws -> UUID {
+    let token = try requireToken()
+    let upload: ChatAttachmentUploadDTO = try decode(
+      await postJSON(
+        path: "/v1/conversations/\(conversationId.uuidString.lowercased())/attachments/upload-url",
+        json: ["content_type": "image/jpeg"],
+        bearer: token
+      )
+    )
+    let attachmentId = upload.attachmentId
+    let apiURL = try url(for: "/v1/conversations/\(conversationId.uuidString.lowercased())/attachments/\(attachmentId)/content").absoluteString
+    try await putBinary(urlString: apiURL, data: jpegData, contentType: "image/jpeg", bearer: token)
+    guard let uuid = UUID(uuidString: attachmentId) else {
+      throw ApiError.decoding
+    }
+    ChatAttachmentStore.save(jpegData, attachmentId: uuid)
+    return uuid
+  }
+
+  static func fetchChatAttachment(attachmentId: UUID) async throws -> Data {
+    let token = try requireToken()
+    let request = URLRequest(url: try url(for: "/v1/conversations/attachments/\(attachmentId.uuidString.lowercased())"))
+    var req = request
+    req.httpMethod = "GET"
+    req.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization")
+    let (data, response) = try await URLSession.shared.data(for: req)
+    guard let http = response as? HTTPURLResponse, (200..<300).contains(http.statusCode) else {
+      throw ApiError.badStatus((response as? HTTPURLResponse)?.statusCode ?? -1, "")
+    }
+    ChatAttachmentStore.save(data, attachmentId: attachmentId)
+    return data
+  }
+
+  static func markMessageMediaViewed(conversationId: UUID, messageId: UUID) async throws -> MessageDTO {
+    try decode(
+      await postJSON(
+        path: "/v1/conversations/\(conversationId.uuidString.lowercased())/messages/\(messageId.uuidString.lowercased())/view-media",
+        json: [:],
         bearer: try requireToken()
       )
     )
@@ -786,6 +861,9 @@ actor TokenRefreshCoordinator {
         refreshToken: auth.refreshToken,
         userId: auth.user.id
       )
+      await MainActor.run {
+        VeloraRealtimeService.shared.reconnect()
+      }
       return auth
     }
     inFlight = task
