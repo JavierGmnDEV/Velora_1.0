@@ -138,6 +138,7 @@ final class AppState {
         rebuildDeck()
     }
 
+    #if DEBUG
     func signInWithDevBackend(deviceId: String? = nil, email: String? = nil) async {
         isAuthenticating = true
         authError = nil
@@ -231,6 +232,8 @@ final class AppState {
         }
     }
 
+    #endif
+
     /// Rehydrate profile / prefs / privacy / onboarding from the API after login.
     func hydrateSessionFromBackend() async {
         guard AuthTokenStore.accessToken != nil else { return }
@@ -304,6 +307,9 @@ final class AppState {
         if let id = UUID(uuidString: remote.userId) {
             profile.id = id
         }
+        if let showZodiac = remote.showZodiacSign {
+            profile.zodiac.showSignOnProfile = showZodiac
+        }
     }
 
     private func applyPreferences(_ remote: VeloraApiClient.PreferencesDTO) {
@@ -319,6 +325,19 @@ final class AppState {
         if let verifiedOnly = remote.verifiedOnly { preferences.verifiedOnly = verifiedOnly }
         if let appleOnly = remote.appleOnly { preferences.appleOnly = appleOnly }
         if let dealbreakers = remote.dealbreakers { preferences.dealbreakers = dealbreakers }
+        if let mode = remote.zodiacMode, let parsed = ZodiacPreferenceMode(rawValue: mode) {
+            preferences.zodiac.mode = parsed
+            profile.zodiac.mode = parsed
+        }
+        if let signs = remote.preferredZodiacSigns {
+            preferences.zodiac.preferredSigns = Set(signs.compactMap(ZodiacSign.init(rawValue:)))
+        }
+        if let elements = remote.preferredZodiacElements {
+            preferences.zodiac.preferredElements = Set(elements.compactMap(ZodiacElement.init(rawValue:)))
+        }
+        if let sort = remote.sortMode, let parsed = DiscoveryPreferences.SortMode(rawValue: sort) {
+            preferences.sortMode = parsed
+        }
     }
 
     func syncPrivacyToBackend() async {
@@ -372,7 +391,8 @@ final class AppState {
             heightCm: min(250, max(120, profile.heightCm)),
             lookingFor: profile.goals.apiLookingFor,
             religion: profile.religion.rawValue,
-            interests: profile.interests.map(\.localizedName)
+            interests: profile.interests.map(\.localizedName),
+            showZodiacSign: profile.zodiac.showSignOnProfile
         )
 
         let jpegs: [Data] = profile.photoNames.compactMap { id in
@@ -408,7 +428,11 @@ final class AppState {
             lookingFor: preferences.goals.apiLookingFor,
             verifiedOnly: preferences.verifiedOnly,
             appleOnly: preferences.appleOnly,
-            dealbreakers: preferences.dealbreakers
+            dealbreakers: preferences.dealbreakers,
+            zodiacMode: preferences.zodiac.mode.rawValue,
+            preferredZodiacSigns: preferences.zodiac.preferredSigns.map(\.rawValue).sorted(),
+            preferredZodiacElements: preferences.zodiac.preferredElements.map(\.rawValue).sorted(),
+            sortMode: preferences.sortMode.rawValue
         )
 
         try await VeloraApiClient.completeProfile()
@@ -450,7 +474,8 @@ final class AppState {
                 heightCm: min(250, max(120, profile.heightCm)),
                 lookingFor: profile.goals.apiLookingFor,
                 religion: profile.religion.rawValue,
-                interests: profile.interests.map(\.localizedName)
+                interests: profile.interests.map(\.localizedName),
+            showZodiacSign: profile.zodiac.showSignOnProfile
             )
             let jpegs: [Data] = profile.photoNames.compactMap { id in
                 ProfilePhotoStore.load(id)?.jpegData(compressionQuality: 0.85)
@@ -484,7 +509,11 @@ final class AppState {
                 lookingFor: preferences.goals.apiLookingFor,
                 verifiedOnly: preferences.verifiedOnly,
                 appleOnly: preferences.appleOnly,
-                dealbreakers: preferences.dealbreakers
+                dealbreakers: preferences.dealbreakers,
+            zodiacMode: preferences.zodiac.mode.rawValue,
+            preferredZodiacSigns: preferences.zodiac.preferredSigns.map(\.rawValue).sorted(),
+            preferredZodiacElements: preferences.zodiac.preferredElements.map(\.rawValue).sorted(),
+            sortMode: preferences.sortMode.rawValue
             )
             self.preferences = preferences
             persist()
@@ -493,6 +522,16 @@ final class AppState {
         } catch {
             syncError = error.localizedDescription
         }
+    }
+
+    /// Persists zodiac mode / preferred signs and profile visibility after Settings / Signs.
+    func syncZodiacToBackend(settings: ZodiacSettings, showOnProfile: Bool) async {
+        preferences.zodiac = settings
+        preferences.zodiac.showSignOnProfile = showOnProfile
+        profile.zodiac.showSignOnProfile = showOnProfile
+        profile.zodiac.mode = settings.mode
+        await syncPreferencesToBackend(preferences)
+        await syncProfileToBackend(profile)
     }
 
     // MARK: Discovery
@@ -512,8 +551,14 @@ final class AppState {
                 continue
             }
 
-            // Backend feed already applied prefs/geo — don't re-filter locally or Sofía/Camila desaparecen.
+            // Backend feed already applied prefs/geo — don't re-filter age/distance locally.
+            // Still apply strict zodiac so Settings changes take effect before refresh.
             if directory.isLive {
+                if preferences.zodiac.mode == .strict,
+                   !preferences.zodiac.accepts(candidate.profile.effectiveSign) {
+                    reasons[CompatibilityEngine.Rejection.zodiacStrict.rawValue, default: 0] += 1
+                    continue
+                }
                 let result = CompatibilityEngine.score(
                     viewer: profile,
                     viewerPreferences: preferences,
@@ -1046,6 +1091,7 @@ final class AppState {
 
     /// Demo-only helper that simulates the other person answering, so the
     /// five-message rule and the unlocked state can be exercised end to end.
+    #if DEBUG
     func simulateReply(in matchID: UUID) {
         guard let index = matches.firstIndex(where: { $0.id == matchID }) else { return }
         var match = matches[index]
@@ -1065,6 +1111,7 @@ final class AppState {
         matches[index] = match
         persist()
     }
+    #endif
 
     func markMessagesRead(in matchID: UUID) {
         guard let index = matches.firstIndex(where: { $0.id == matchID }) else { return }
@@ -1076,12 +1123,64 @@ final class AppState {
             matches[index].messages[messageIndex].readAt = ServerClock.shared.now
         }
         persist()
+
+        // Sync read cursor to backend when live.
+        guard !isUsingDemoData,
+              let conversationId = matches[index].conversationId,
+              let lastFromThem = matches[index].messages.last(where: { $0.sender == .them })
+        else { return }
+        let messageId = lastFromThem.id
+        Task {
+            try? await VeloraApiClient.markConversationRead(
+                conversationId: conversationId,
+                messageId: messageId
+            )
+        }
+    }
+
+    // MARK: Deep links (push / velora://)
+
+    /// Match to open from `velora://match/{id}` or `velora://conversation/{id}`.
+    var pendingOpenMatchID: UUID?
+
+    /// Preferred tab after a deep link (`messages` / `matches`).
+    var pendingTabRaw: String?
+
+    func handleDeepLink(_ url: URL) {
+        guard url.scheme?.lowercased() == "velora" else { return }
+        let host = (url.host ?? "").lowercased()
+        let pathID = url.path.split(separator: "/").map(String.init).first
+        let idString = pathID ?? url.pathComponents.dropFirst().first
+        guard let idString, let uuid = UUID(uuidString: idString) else { return }
+
+        switch host {
+        case "match":
+            pendingOpenMatchID = uuid
+            pendingTabRaw = "matches"
+        case "conversation", "chat", "message", "messages":
+            if let match = matches.first(where: { $0.conversationId == uuid || $0.id == uuid }) {
+                pendingOpenMatchID = match.id
+            } else {
+                pendingOpenMatchID = uuid
+            }
+            pendingTabRaw = "messages"
+        default:
+            break
+        }
+    }
+
+    func consumePendingOpenMatchID() -> UUID? {
+        defer { pendingOpenMatchID = nil }
+        return pendingOpenMatchID
     }
 
     // MARK: Match lifecycle (abandoned matches)
 
     /// Advances every match through the inactivity rules using server time.
+    /// Solo en modo demo local: contra API real no hay lifecycle server-side aún
+    /// y expirar matches solo en el cliente desincroniza con el backend.
     func evaluateMatchLifecycles() {
+        guard isUsingDemoData else { return }
         let now = ServerClock.shared.now
         var changed = false
 
@@ -1230,6 +1329,7 @@ final class AppState {
 
     /// Test/demo helper: rewinds a match's activity so the inactivity flow can
     /// be observed without waiting two days.
+    #if DEBUG
     func debugAgeMatch(_ matchID: UUID, byDays days: Int) {
         guard let index = matches.firstIndex(where: { $0.id == matchID }) else { return }
         let shift = TimeInterval(-days * 24 * 3600)
@@ -1242,6 +1342,7 @@ final class AppState {
         }
         evaluateMatchLifecycles()
     }
+    #endif
 
     // MARK: Safety
 

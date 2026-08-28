@@ -75,11 +75,11 @@ enum CompatibilityEngine {
 
         // Zodiac is a hard filter ONLY when explicitly set to strict.
         if viewerPreferences.zodiac.mode == .strict,
-           !viewerPreferences.zodiac.accepts(candidate.sign) {
+           !viewerPreferences.zodiac.accepts(candidate.effectiveSign) {
             return .zodiacStrict
         }
         if candidatePreferences.zodiac.mode == .strict,
-           !candidatePreferences.zodiac.accepts(viewer.sign) {
+           !candidatePreferences.zodiac.accepts(viewer.effectiveSign) {
             return .zodiacStrict
         }
 
@@ -120,9 +120,17 @@ enum CompatibilityEngine {
         // Zodiac participates only when both sides allow it.
         let zodiacEnabled = viewerPreferences.zodiac.mode != .off
             && candidate.zodiac.allowsAffinityDisplay
-        let affinity = zodiacEnabled
-            ? ZodiacCompatibility.affinity(viewer.sign, candidate.sign)
+        var affinity: ZodiacAffinity? = zodiacEnabled
+            ? ZodiacCompatibility.affinity(viewer.effectiveSign, candidate.effectiveSign)
             : nil
+        if zodiacEnabled, let server = candidate.serverZodiacAffinity, let local = affinity {
+            affinity = ZodiacAffinity(
+                score: server,
+                headline: local.headline,
+                strength: local.strength,
+                challenge: local.challenge
+            )
+        }
 
         let weights = zodiacEnabled ? CompatibilityWeights.default : .withoutZodiac
         let weighted =

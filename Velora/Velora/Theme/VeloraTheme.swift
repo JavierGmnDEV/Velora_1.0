@@ -101,6 +101,84 @@ struct VeloraBackdrop: View {
     }
 }
 
+
+/// Deep-blue cosmos backdrop used when a discovery card has strong zodiac affinity.
+struct CosmosBackdrop: View {
+    @State private var pulse: Bool = false
+
+    var body: some View {
+        ZStack {
+            LinearGradient(
+                colors: [
+                    Color(red: 0.015, green: 0.02, blue: 0.08),
+                    Color(red: 0.04, green: 0.06, blue: 0.22),
+                    Color(red: 0.02, green: 0.03, blue: 0.12)
+                ],
+                startPoint: .top,
+                endPoint: .bottom
+            )
+            .ignoresSafeArea()
+
+            RadialGradient(
+                colors: [
+                    Color(red: 0.25, green: 0.35, blue: 0.95).opacity(pulse ? 0.28 : 0.16),
+                    .clear
+                ],
+                center: .init(x: 0.3, y: 0.25),
+                startRadius: 10,
+                endRadius: 420
+            )
+            .ignoresSafeArea()
+            .blendMode(.screen)
+
+            RadialGradient(
+                colors: [
+                    Color(red: 0.35, green: 0.2, blue: 0.85).opacity(pulse ? 0.22 : 0.12),
+                    .clear
+                ],
+                center: .init(x: 0.85, y: 0.7),
+                startRadius: 8,
+                endRadius: 380
+            )
+            .ignoresSafeArea()
+            .blendMode(.screen)
+
+            CosmosStarField(density: 55)
+                .ignoresSafeArea()
+                .opacity(0.85)
+        }
+        .onAppear {
+            withAnimation(.easeInOut(duration: 4.5).repeatForever(autoreverses: true)) {
+                pulse = true
+            }
+        }
+    }
+}
+
+/// Deterministic star points for cosmos chrome (no randomness across redraws).
+struct CosmosStarField: View {
+    var density: Int = 40
+
+    var body: some View {
+        GeometryReader { geo in
+            Canvas { context, size in
+                for i in 0..<density {
+                    let seed = Double(i * 97 + 13)
+                    let x = (sin(seed) * 0.5 + 0.5) * size.width
+                    let y = (cos(seed * 1.37) * 0.5 + 0.5) * size.height
+                    let radius = CGFloat(0.6 + Double(i % 4) * 0.45)
+                    let opacity = 0.25 + Double(i % 5) * 0.12
+                    var path = Path()
+                    path.addEllipse(in: CGRect(x: x, y: y, width: radius, height: radius))
+                    context.fill(path, with: .color(.white.opacity(opacity)))
+                }
+            }
+            .frame(width: geo.size.width, height: geo.size.height)
+        }
+        .allowsHitTesting(false)
+    }
+}
+
 // MARK: - Reusable components
 
 struct GoldButtonStyle: ButtonStyle {

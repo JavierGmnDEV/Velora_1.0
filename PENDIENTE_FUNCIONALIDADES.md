@@ -74,8 +74,12 @@ Redeploy del server (V013 + V014): [`PASOS_REDEPLOY_SERVER.md`](PASOS_REDEPLOY_S
 
 ## Infra que debes hacer tú (no es código)
 
+Guía paso a paso para el tío (Apple + dominio + servidor + APNs):
+
+→ **[`README_TIO_APP_STORE.md`](../README_TIO_APP_STORE.md)** (raíz del repo Velora)
+
+Resumen:
 1. App ID `com.velora.dating` en Apple Developer + capabilities.
-2. IAP `com.velora.dating.lifetime` en App Store Connect.
-3. APNs Auth Key `.p8` → montar en server y activar vars (ver `backend/services/notification/CONEXION_REAL.md`).
-4. Webhook App Store Server Notifications → `POST /v1/billing/app-store/notifications`.
-5. Dominio HTTPS delante del API antes de Review (IP dinámica → Cloudflare Tunnel; ver guía).
+2. APNs Auth Key `.p8` → montar en server y activar vars.
+3. Dominio HTTPS delante del API antes de Review.
+4. (Pagos: ver sección **Pagos** en [`README_TIO_APP_STORE.md`](../README_TIO_APP_STORE.md); IAP, no Apple Pay para el paywall.)

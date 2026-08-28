@@ -194,5 +194,8 @@ struct CompatibilityResult: Codable, Equatable, Sendable {
     var explanationES: String
 
     var explanation: String { T(explanationEN, explanationES) }
+
+    /// Strong zodiac match (sextile+ / same-element band) — cosmic card chrome.
+    var isStrongZodiacMatch: Bool { (zodiac ?? 0) >= 86 }
 }
 

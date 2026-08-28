@@ -220,6 +220,7 @@ final class AuthService {
     }
 
     /// Dev login against the real backend (`POST /v1/auth/dev`).
+    #if DEBUG
     @discardableResult
     func signInWithDevBackend(
         deviceId: String? = nil,
@@ -251,6 +252,7 @@ final class AuthService {
             email: VeloraConfig.testerEmail
         )
     }
+    #endif
 
     // MARK: Session
 

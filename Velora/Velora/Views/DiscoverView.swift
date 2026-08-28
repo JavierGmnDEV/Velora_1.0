@@ -17,7 +17,14 @@ struct DiscoverView: View {
 
     var body: some View {
         ZStack {
-            VeloraBackdrop(animated: true)
+            if let top = state.deck.first,
+               state.preferences.zodiac.mode != .off,
+               top.result.isStrongZodiacMatch {
+                CosmosBackdrop()
+                    .transition(.opacity)
+            } else {
+                VeloraBackdrop(animated: true)
+            }
 
             VStack(spacing: 0) {
                 header
@@ -34,6 +41,7 @@ struct DiscoverView: View {
                 }
             }
         }
+        .animation(.easeInOut(duration: 0.55), value: state.deck.first?.id)
         .sheet(item: $openProfile) { scored in
             ProfileDetailView(scored: scored)
         }
@@ -268,13 +276,17 @@ struct DiscoveryCard: View {
     var onOpen: () -> Void
 
     private var profile: Profile { scored.profile }
+    private var cosmicMatch: Bool { scored.result.isStrongZodiacMatch }
 
     var body: some View {
         ZStack(alignment: .bottom) {
             ProfilePhotoView(profile: profile, cornerRadius: 30)
 
             LinearGradient(
-                colors: [.clear, Velora.inkDeep.opacity(0.55), Velora.inkDeep.opacity(0.96)],
+                colors: cosmicMatch
+                    ? [.clear, Color(red: 0.05, green: 0.08, blue: 0.28).opacity(0.55),
+                       Color(red: 0.02, green: 0.04, blue: 0.16).opacity(0.96)]
+                    : [.clear, Velora.inkDeep.opacity(0.55), Velora.inkDeep.opacity(0.96)],
                 startPoint: .center, endPoint: .bottom
             )
             .clipShape(.rect(cornerRadius: 30, style: .continuous))
@@ -299,6 +311,11 @@ struct DiscoveryCard: View {
                     if let sign = profile.publicSign {
                         ZodiacBadge(sign: sign, compact: true)
                     }
+                    if cosmicMatch, let zodiac = scored.result.zodiac {
+                        Label("\(zodiac)%", systemImage: "sparkles")
+                            .font(Velora.label(12, .semibold))
+                            .foregroundStyle(Color(red: 0.72, green: 0.82, blue: 1.0))
+                    }
                     Label(profile.distanceLabel, systemImage: "location")
                         .font(Velora.label(12, .medium))
                         .foregroundStyle(Velora.textSecondary)
@@ -314,7 +331,9 @@ struct DiscoveryCard: View {
 
                 Text(scored.result.explanation)
                     .font(Velora.label(13, .regular))
-                    .foregroundStyle(Velora.goldSoft.opacity(0.9))
+                    .foregroundStyle(cosmicMatch
+                        ? Color(red: 0.78, green: 0.86, blue: 1.0).opacity(0.92)
+                        : Velora.goldSoft.opacity(0.9))
                     .fixedSize(horizontal: false, vertical: true)
 
                 Button(action: onOpen) {
@@ -335,9 +354,20 @@ struct DiscoveryCard: View {
         .clipShape(.rect(cornerRadius: 30, style: .continuous))
         .overlay {
             RoundedRectangle(cornerRadius: 30, style: .continuous)
-                .strokeBorder(Velora.gold.opacity(0.18), lineWidth: 1)
+                .strokeBorder(
+                    cosmicMatch
+                        ? Color(red: 0.45, green: 0.62, blue: 1.0).opacity(0.45)
+                        : Velora.gold.opacity(0.18),
+                    lineWidth: cosmicMatch ? 1.5 : 1
+                )
         }
-        .shadow(color: .black.opacity(0.5), radius: 24, y: 14)
+        .shadow(
+            color: cosmicMatch
+                ? Color(red: 0.2, green: 0.35, blue: 0.9).opacity(0.45)
+                : .black.opacity(0.5),
+            radius: cosmicMatch ? 28 : 24,
+            y: 14
+        )
     }
 }
 

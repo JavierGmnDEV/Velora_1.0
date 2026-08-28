@@ -35,6 +35,10 @@ struct ContentView: View {
         .animation(.easeInOut(duration: 0.35), value: state.hasCompletedOnboarding)
         .animation(.easeInOut(duration: 0.35), value: state.sessionTick)
         .task { await state.bootstrap() }
+        .onReceive(NotificationCenter.default.publisher(for: .veloraDeepLink)) { note in
+            guard let url = note.object as? URL else { return }
+            state.handleDeepLink(url)
+        }
     }
 }
 
@@ -98,6 +102,15 @@ struct MainTabView: View {
         }
         .onChange(of: selection) { _, _ in
             hidesTabBar = false
+        }
+        .onChange(of: state.pendingTabRaw) { _, raw in
+            guard let raw else { return }
+            switch raw {
+            case "messages": selection = .messages
+            case "matches": selection = .matches
+            default: break
+            }
+            state.pendingTabRaw = nil
         }
     }
 

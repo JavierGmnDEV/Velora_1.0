@@ -2,31 +2,23 @@ import Foundation
 
 /// Configuración global de VELORA 1.0 (API remota + precios).
 enum VeloraConfig {
-  // MARK: - API
+  // MARK: - API (único sitio para cambiar el backend)
 
-  /// Misma IP pública que la app Velora original (`Velora/Services/VeloraConfig.swift`).
-  /// Cuando cambie: `curl -4 ifconfig.me` en el server y actualiza solo este valor.
-  static let serverIP = "73.245.91.155"
+  /// Base del API. Cambia **solo esto** cuando pases a dominio HTTPS en Review.
+  /// Ejemplos:
+  /// - Local Mac/Simulator: `http://127.0.0.1:8080`
+  /// - iPhone en LAN: `http://192.168.x.x:8080` (IP del Mac)
+  /// - Producción: `https://api.tudominio.com`
+  static let apiEndpoint = "http://127.0.0.1:8080"
 
-  /// Bundle / App ID de producción (Apple Sign-In, APNs, IAP).
-  static let bundleID = "com.velora.dating"
-
-  /// Cuenta QA fija (seed `scripts/seed-test-users.py`).
-  static let testerDeviceId = "velora-tester-javier"
-  static let testerEmail = "javier@velora.test"
-
-  /// HTTP vía NPM (:80) en el Ubuntu. App Store requiere HTTPS con dominio.
-  /// DEBUG: API local (`spring-boot:run` en :8080). iPhone físico: usa la IP LAN del Mac.
   static var apiBaseURL: URL {
-    #if DEBUG
-    return URL(string: "http://127.0.0.1:8080")!
-    #else
-    precondition(!serverIP.isEmpty, "Pon la IP pública del server en VeloraConfig.serverIP")
-    return URL(string: "http://\(serverIP)")!
-    #endif
+    guard let url = URL(string: apiEndpoint) else {
+      preconditionFailure("VeloraConfig.apiEndpoint inválido: \(apiEndpoint)")
+    }
+    return url
   }
 
-  /// WebSocket realtime (`/v1/ws?token=…`). Misma base que `apiBaseURL` (ws/wss).
+  /// WebSocket realtime (`/v1/ws?token=…`). Deriva de `apiEndpoint` (ws/wss).
   static var webSocketBaseURL: URL? {
     guard var components = URLComponents(url: apiBaseURL, resolvingAgainstBaseURL: false) else {
       return nil
@@ -36,6 +28,13 @@ enum VeloraConfig {
     components.query = nil
     return components.url
   }
+
+  /// Bundle / App ID de producción (Apple Sign-In, APNs, IAP).
+  static let bundleID = "com.velora.dating"
+
+  /// Cuenta QA fija (seed `scripts/seed-test-users.py`) — solo flujos DEBUG.
+  static let testerDeviceId = "velora-tester-javier"
+  static let testerEmail = "javier@velora.test"
 
   /// Non-consumable en App Store Connect (debe coincidir con el backend).
   static let lifetimeProductID = "com.velora.dating.lifetime"

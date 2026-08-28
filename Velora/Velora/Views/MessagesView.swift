@@ -80,6 +80,13 @@ struct MessagesView: View {
         .onAppear {
             state.evaluateMatchLifecycles()
             Task { await state.refreshInboxFromBackend() }
+            if let id = state.consumePendingOpenMatchID() {
+                openMatchID = id
+            }
+        }
+        .onChange(of: state.pendingOpenMatchID) { _, id in
+            guard let id else { return }
+            openMatchID = state.consumePendingOpenMatchID() ?? id
         }
         .task {
             if !state.isUsingDemoData {

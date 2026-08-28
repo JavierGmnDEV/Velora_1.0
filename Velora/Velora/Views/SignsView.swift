@@ -20,7 +20,7 @@ struct SignsView: View {
         state.candidates
             .filter { !state.blockedProfileIDs.contains($0.profile.id) }
             .map { candidate -> (AppState.ScoredCandidate, ZodiacAffinity) in
-                let affinity = ZodiacCompatibility.affinity(sign, candidate.profile.sign)
+                let affinity = ZodiacCompatibility.affinity(sign, candidate.profile.effectiveSign)
                 let scored = AppState.ScoredCandidate(
                     candidate: candidate,
                     result: CompatibilityEngine.score(
@@ -74,9 +74,9 @@ struct SignsView: View {
             showOnProfile = state.profile.zodiac.showSignOnProfile
         }
         .onDisappear {
-            state.preferences.zodiac = settings
-            state.profile.zodiac.showSignOnProfile = showOnProfile
-            state.profile.zodiac.mode = settings.mode
+            Task {
+                await state.syncZodiacToBackend(settings: settings, showOnProfile: showOnProfile)
+            }
         }
     }
 

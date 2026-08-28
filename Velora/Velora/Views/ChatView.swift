@@ -25,6 +25,8 @@ struct ChatView: View {
     @State private var showPhotoSendOptions = false
     @State private var showPhotoPicker = false
     @FocusState private var composerFocused: Bool
+    /// Bumps after backend refresh so the list re-anchors to the latest message.
+    @State private var scrollBottomTick: Int = 0
 
     private var match: Match? { state.matches.first { $0.id == matchID } }
 
@@ -75,6 +77,7 @@ struct ChatView: View {
                         showUnmatchConfirm = true
                     }
                     Button(T("Report", "Reportar"), systemImage: "flag") { showReport = true }
+                    #if DEBUG
                     if let match, !match.isEnded, match.hasMessageFromMe, !match.isConversationOpen {
                         Divider()
                         Button(T("Demo: simulate their reply", "Demo: simular su respuesta"),
@@ -88,6 +91,7 @@ struct ChatView: View {
                             state.debugAgeMatch(match.id, byDays: 2)
                         }
                     }
+                    #endif
                 } label: {
                     Image(systemName: "ellipsis.circle")
                         .foregroundStyle(Velora.gold)
@@ -135,7 +139,9 @@ struct ChatView: View {
             await state.refreshConversationFromBackend(matchId: matchID)
             if state.matches.first(where: { $0.id == matchID }) == nil {
                 dismiss()
+                return
             }
+            scrollBottomTick &+= 1
         }
         .onChange(of: photoItem) { _, item in
             guard let item else { return }
@@ -197,7 +203,8 @@ struct ChatView: View {
     private func messageList(_ match: Match) -> some View {
         ScrollViewReader { proxy in
             ScrollView {
-                LazyVStack(spacing: 10) {
+                // VStack (not Lazy): scrollTo bottom is reliable once all bubbles exist.
+                VStack(spacing: 10) {
                     matchIntro(match)
                     ForEach(match.messages) { message in
                         MessageBubble(message: message, matchID: matchID) {
@@ -205,16 +212,39 @@ struct ChatView: View {
                         }
                         .id(message.id)
                     }
+                    Color.clear
+                        .frame(height: 1)
+                        .id("chat-bottom")
                 }
                 .padding(.horizontal, 16)
                 .padding(.vertical, 16)
+                .frame(maxWidth: .infinity)
             }
+            .defaultScrollAnchor(.bottom)
             .scrollDismissesKeyboard(.interactively)
-            .onChange(of: match.messages.count) { _, _ in
-                withAnimation(.easeOut(duration: 0.25)) {
-                    proxy.scrollTo(match.messages.last?.id, anchor: .bottom)
-                }
+            .onAppear {
+                scrollChatToBottom(proxy, animated: false)
             }
+            .onChange(of: match.messages.count) { _, _ in
+                scrollChatToBottom(proxy, animated: true)
+            }
+            .onChange(of: match.messages.last?.id) { _, _ in
+                scrollChatToBottom(proxy, animated: true)
+            }
+            .onChange(of: scrollBottomTick) { _, _ in
+                scrollChatToBottom(proxy, animated: false)
+            }
+        }
+    }
+
+    private func scrollChatToBottom(_ proxy: ScrollViewProxy, animated: Bool) {
+        let action = { proxy.scrollTo("chat-bottom", anchor: .bottom) }
+        if animated {
+            withAnimation(.easeOut(duration: 0.25), action)
+        } else {
+            // Two passes: after current layout, then after async message swap.
+            DispatchQueue.main.async(execute: action)
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.05, execute: action)
         }
     }
 

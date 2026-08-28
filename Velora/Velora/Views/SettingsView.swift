@@ -392,9 +392,9 @@ struct ZodiacScreen: View {
             showOnProfile = state.profile.zodiac.showSignOnProfile
         }
         .onDisappear {
-            state.preferences.zodiac = settings
-            state.profile.zodiac.showSignOnProfile = showOnProfile
-            state.profile.zodiac.mode = settings.mode
+            Task {
+                await state.syncZodiacToBackend(settings: settings, showOnProfile: showOnProfile)
+            }
         }
     }
 }

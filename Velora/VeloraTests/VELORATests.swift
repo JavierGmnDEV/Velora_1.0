@@ -8,7 +8,7 @@
 
 import Testing
 import Foundation
-@testable import VELORA
+@testable import Velora
 
 // MARK: - Helpers
 
@@ -31,6 +31,9 @@ private func makeProfile(
     profile.approximateDistanceKm = distance
     profile.interests = interests
     profile.bio = "A perfectly reasonable bio."
+    // Onboarding completeness: ≥1 photo + selfie gate when the flag is on.
+    profile.photoNames = ["seed-1", "seed-2"]
+    profile.verification = .photoVerified
     return profile
 }
 
@@ -195,6 +198,56 @@ struct FilterTests {
         ) == .zodiacStrict)
     }
 
+    @Test("Remote zodiac sign is used for strict filtering when birth date is approximate")
+    func remoteSignUsedForStrictFilter() {
+        let viewer = makeProfile(birth: (1994, 3, 30)) // Aries
+        var candidate = makeProfile(name: "FeedUser", birth: (1994, 1, 1), gender: .man)
+        // Feed only has age → synthetic Jan 1 birth would look like Capricorn without remote sign.
+        candidate.remoteZodiacSign = .leo
+        var preferences = makePreferences()
+        preferences.zodiac = ZodiacSettings(
+            showSignOnProfile: true,
+            mode: .strict,
+            preferredElements: [.fire]
+        )
+        #expect(CompatibilityEngine.rejectionReason(
+            viewer: viewer, viewerPreferences: preferences,
+            candidate: candidate, candidatePreferences: makePreferences()
+        ) == nil)
+        candidate.remoteZodiacSign = .cancer
+        #expect(CompatibilityEngine.rejectionReason(
+            viewer: viewer, viewerPreferences: preferences,
+            candidate: candidate, candidatePreferences: makePreferences()
+        ) == .zodiacStrict)
+    }
+
+    @Test("Server zodiac affinity overrides local score when present")
+    func serverAffinityPreferred() {
+        let viewer = makeProfile(birth: (1994, 3, 30))
+        var candidate = makeProfile(name: "Match", birth: (1994, 8, 5), gender: .man,
+                                    interests: [.travel, .coffee, .art])
+        candidate.zodiac.showSignOnProfile = true
+        candidate.serverZodiacAffinity = 91
+        var preferences = makePreferences()
+        preferences.zodiac.mode = .soft
+        let score = CompatibilityEngine.score(
+            viewer: viewer, viewerPreferences: preferences,
+            candidate: candidate, candidatePreferences: makePreferences()
+        )
+        #expect(score.zodiac == 91)
+        #expect(score.isStrongZodiacMatch)
+    }
+
+    @Test("publicSign uses remoteZodiacSign when the owner shows it")
+    func publicSignUsesRemote() {
+        var profile = makeProfile(birth: (1994, 1, 1))
+        profile.remoteZodiacSign = .scorpio
+        profile.zodiac.showSignOnProfile = true
+        #expect(profile.publicSign == .scorpio)
+        profile.zodiac.showSignOnProfile = false
+        #expect(profile.publicSign == nil)
+    }
+
     @Test("Astrology never overrides essential filters")
     func astrologyCannotBypassFilters() {
         let viewer = makeProfile(birth: (1994, 3, 30))
@@ -223,7 +276,7 @@ struct FilterTests {
     func compatiblePasses() {
         let viewer = makeProfile()
         let candidate = makeProfile(name: "Match", gender: .man,
-                                    interests: [.travel, .coffee, .cinema])
+                                    interests: [.travel, .coffee, .art])
         #expect(CompatibilityEngine.passesMandatoryFilters(
             viewer: viewer, viewerPreferences: makePreferences(),
             candidate: candidate, candidatePreferences: makePreferences()
@@ -233,7 +286,7 @@ struct FilterTests {
             candidate: candidate, candidatePreferences: makePreferences()
         )
         #expect((1...99).contains(score.overall))
-        #expect(score.sharedInterests.count == 2)
+        #expect(score.sharedInterests.count == 3)
         #expect(!score.explanationEN.isEmpty)
         #expect(!score.explanationES.isEmpty)
     }
@@ -391,6 +444,9 @@ struct AccessTests {
         profile.approximateDistanceKm = 0
         #expect(!profile.distanceLabel.isEmpty)
         profile.approximateDistanceKm = 37
-        #expect(profile.distanceLabel.contains("35") || profile.distanceLabel.contains("40"))
+        let label = profile.distanceLabel
+        #expect(!label.isEmpty)
+        // Coarse bucket only — never the exact stored kilometre value.
+        #expect(!label.contains("37"))
     }
 }

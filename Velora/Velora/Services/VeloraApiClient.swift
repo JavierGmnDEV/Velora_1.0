@@ -78,6 +78,7 @@ enum VeloraApiClient {
     let interests: [String]?
     let verificationStatus: String?
     let onboardingCompletedAt: String?
+    let showZodiacSign: Bool?
     enum CodingKeys: String, CodingKey {
       case userId = "user_id"
       case displayName = "display_name"
@@ -89,6 +90,7 @@ enum VeloraApiClient {
       case lookingFor = "looking_for"
       case verificationStatus = "verification_status"
       case onboardingCompletedAt = "onboarding_completed_at"
+      case showZodiacSign = "show_zodiac_sign"
     }
   }
 
@@ -101,6 +103,10 @@ enum VeloraApiClient {
     let verifiedOnly: Bool?
     let appleOnly: Bool?
     let dealbreakers: [String: Bool]?
+    let zodiacMode: String?
+    let preferredZodiacSigns: [String]?
+    let preferredZodiacElements: [String]?
+    let sortMode: String?
     enum CodingKeys: String, CodingKey {
       case interestedIn = "interested_in"
       case minAge = "min_age"
@@ -110,6 +116,10 @@ enum VeloraApiClient {
       case verifiedOnly = "verified_only"
       case appleOnly = "apple_only"
       case dealbreakers
+      case zodiacMode = "zodiac_mode"
+      case preferredZodiacSigns = "preferred_zodiac_signs"
+      case preferredZodiacElements = "preferred_zodiac_elements"
+      case sortMode = "sort_mode"
     }
   }
 
@@ -185,6 +195,8 @@ enum VeloraApiClient {
     let interests: [String]?
     let isVerified: Bool?
     let photoUrls: [String]?
+    let zodiacSign: String?
+    let zodiacAffinity: Int?
     enum CodingKeys: String, CodingKey {
       case userId = "user_id"
       case displayName = "display_name"
@@ -195,6 +207,8 @@ enum VeloraApiClient {
       case lookingFor = "looking_for"
       case isVerified = "is_verified"
       case photoUrls = "photo_urls"
+      case zodiacSign = "zodiac_sign"
+      case zodiacAffinity = "zodiac_affinity"
     }
 
     func toProfile() -> Profile {
@@ -216,6 +230,13 @@ enum VeloraApiClient {
       if let heightCm {
         profile.heightCm = heightCm
       }
+      if let zodiacSign, let sign = ZodiacSign(rawValue: zodiacSign) {
+        profile.remoteZodiacSign = sign
+        profile.zodiac.showSignOnProfile = true
+      } else {
+        profile.zodiac.showSignOnProfile = false
+      }
+      profile.serverZodiacAffinity = zodiacAffinity
       return profile
     }
   }
@@ -347,11 +368,13 @@ enum VeloraApiClient {
 
   // MARK: - Auth
 
+  #if DEBUG
   static func devLogin(deviceId: String, email: String?) async throws -> AuthResponseDTO {
     var body: [String: Any] = ["device_id": deviceId]
     if let email, !email.isEmpty { body["email"] = email }
     return try decode(await postJSON(path: "/v1/auth/dev", json: body, bearer: nil, allowsRetry: false))
   }
+  #endif
 
   /// Renueva access + refresh (rotación). Se llama solo o tras un 401.
   @discardableResult
@@ -488,7 +511,8 @@ enum VeloraApiClient {
     heightCm: Int,
     lookingFor: String,
     religion: String,
-    interests: [String]
+    interests: [String],
+    showZodiacSign: Bool = true
   ) async throws {
     let body: [String: Any] = [
       "display_name": displayName,
@@ -501,7 +525,8 @@ enum VeloraApiClient {
       "height_cm": heightCm,
       "looking_for": lookingFor,
       "religion": religion,
-      "interests": interests
+      "interests": interests,
+      "show_zodiac_sign": showZodiacSign
     ]
     _ = try await putJSON(path: "/v1/me/profile", json: body, bearer: try requireToken())
   }
@@ -524,7 +549,11 @@ enum VeloraApiClient {
     lookingFor: String,
     verifiedOnly: Bool,
     appleOnly: Bool,
-    dealbreakers: [String: Bool]
+    dealbreakers: [String: Bool],
+    zodiacMode: String,
+    preferredZodiacSigns: [String],
+    preferredZodiacElements: [String],
+    sortMode: String
   ) async throws {
     let body: [String: Any] = [
       "interested_in": interestedIn,
@@ -535,7 +564,11 @@ enum VeloraApiClient {
       "looking_for": lookingFor,
       "verified_only": verifiedOnly,
       "apple_only": appleOnly,
-      "dealbreakers": dealbreakers
+      "dealbreakers": dealbreakers,
+      "zodiac_mode": zodiacMode,
+      "preferred_zodiac_signs": preferredZodiacSigns,
+      "preferred_zodiac_elements": preferredZodiacElements,
+      "sort_mode": sortMode
     ]
     _ = try await putJSON(path: "/v1/me/preferences", json: body, bearer: try requireToken())
   }
@@ -684,6 +717,15 @@ enum VeloraApiClient {
         json: [:],
         bearer: try requireToken()
       )
+    )
+  }
+
+  /// `PUT /v1/conversations/{id}/read` — marca hasta `messageId` como leído en el server.
+  static func markConversationRead(conversationId: UUID, messageId: UUID) async throws {
+    _ = try await putJSON(
+      path: "/v1/conversations/\(conversationId.uuidString.lowercased())/read",
+      json: ["message_id": messageId.uuidString.lowercased()],
+      bearer: try requireToken()
     )
   }
 

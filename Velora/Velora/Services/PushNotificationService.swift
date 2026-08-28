@@ -86,7 +86,7 @@ final class VeloraAppDelegate: NSObject, UIApplicationDelegate, UNUserNotificati
     if let link = userInfo["deep_link"] as? String,
        let url = URL(string: link) {
       DispatchQueue.main.async {
-        UIApplication.shared.open(url, options: [:], completionHandler: nil)
+        NotificationCenter.default.post(name: .veloraDeepLink, object: url)
       }
     }
     completionHandler()

@@ -334,6 +334,10 @@ struct Profile: Identifiable, Codable, Equatable, Sendable {
     var photoNames: [String] = []
     /// Remote photo URLs from the backend (preferred over local `photoNames` when present).
     var remotePhotoURLs: [String] = []
+    /// Sign reported by the API for other users (birth date is not public).
+    var remoteZodiacSign: ZodiacSign? = nil
+    /// Affinity score from the discovery feed when available (0–100).
+    var serverZodiacAffinity: Int? = nil
     var verification: VerificationState = .unverified
     var zodiac = ZodiacSettings()
     var questionnaire = QuestionnaireAnswers()
@@ -350,8 +354,11 @@ struct Profile: Identifiable, Codable, Equatable, Sendable {
 
     var sign: ZodiacSign { ZodiacSign.from(birthDate: birthDate) }
 
+    /// Prefer the server-reported sign for other people; fall back to birth-date derivation.
+    var effectiveSign: ZodiacSign { remoteZodiacSign ?? sign }
+
     /// Sign shown to other users — nil when the owner hides it.
-    var publicSign: ZodiacSign? { zodiac.showSignOnProfile ? sign : nil }
+    var publicSign: ZodiacSign? { zodiac.showSignOnProfile ? effectiveSign : nil }
 
     var isAdult: Bool { age >= 18 }
 

@@ -52,7 +52,16 @@ struct MatchesView: View {
                 openMatchID = match.id
             }
         }
-        .onAppear { state.evaluateMatchLifecycles() }
+        .onAppear {
+            state.evaluateMatchLifecycles()
+            if let id = state.consumePendingOpenMatchID() {
+                openMatchID = id
+            }
+        }
+        .onChange(of: state.pendingOpenMatchID) { _, id in
+            guard let id else { return }
+            openMatchID = state.consumePendingOpenMatchID() ?? id
+        }
         .task {
             if !state.isUsingDemoData {
                 await state.refreshMatchesFromBackend()
@@ -218,10 +227,7 @@ struct MatchRow: View {
                             .font(.system(size: 13))
                             .foregroundStyle(Velora.gold.opacity(0.8))
                     }
-                    Spacer()
-                    Text(match.lastActivity, style: .relative)
-                        .font(Velora.label(11, .regular))
-                        .foregroundStyle(Velora.textMuted)
+                    Spacer(minLength: 0)
                 }
 
                 Text(match.messages.last?.previewText ?? match.lastMessagePreview ?? T("Say something first", "Escribe algo primero"))
@@ -257,12 +263,6 @@ struct MatchRow: View {
         case .finalNotice:
             statusChip(T("Final notice — expiring soon", "Aviso final: expira pronto"),
                        symbol: "exclamationmark.triangle.fill", tint: Velora.ember)
-        case .active where !match.isConversationOpen && match.hasMessageFromMe:
-            statusChip(
-                T("\(match.remainingOpeningMessages) of 5 opening messages left",
-                  "Quedan \(match.remainingOpeningMessages) de 5 mensajes iniciales"),
-                symbol: "text.bubble", tint: Velora.textMuted
-            )
         default:
             EmptyView()
         }

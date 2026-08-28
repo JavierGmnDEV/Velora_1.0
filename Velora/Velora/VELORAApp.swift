@@ -8,10 +8,14 @@
 //  • Bundle ID: com.velora.dating (PRODUCT_BUNDLE_IDENTIFIER)
 //  • IAP non-consumable: com.velora.dating.lifetime
 //  • Capabilities: Sign in with Apple, Push Notifications, In-App Purchase
-//  • Production API should be HTTPS; QA may use HTTP IP (ATS exceptions in Info.plist)
+//  • API base: `VeloraConfig.apiEndpoint` (único sitio)
 //
 
 import SwiftUI
+
+extension Notification.Name {
+    static let veloraDeepLink = Notification.Name("velora.deepLink")
+}
 
 @main
 struct VELORAApp: App {
@@ -21,8 +25,7 @@ struct VELORAApp: App {
         WindowGroup {
             ContentView()
                 .onOpenURL { url in
-                    // Deep links from push payloads (velora://match/…, velora://conversation/…)
-                    _ = url
+                    NotificationCenter.default.post(name: .veloraDeepLink, object: url)
                 }
         }
     }

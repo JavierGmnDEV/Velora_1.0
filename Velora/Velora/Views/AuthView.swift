@@ -281,6 +281,7 @@ struct AuthView: View {
     private func submit() {
         errorMessage = nil
         infoMessage = nil
+        #if DEBUG
         switch mode {
         case .signUp:
             Task {
@@ -310,6 +311,7 @@ struct AuthView: View {
                 "La recuperación no está en el server. Usa Iniciar sesión con Apple, o login email en DEBUG."
             )
         }
+        #endif
     }
 
     private func handleApple(_ result: Result<ASAuthorization, Error>) {
